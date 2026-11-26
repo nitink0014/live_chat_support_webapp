@@ -36,7 +36,35 @@ const protect = async (req, res, next) => {
 
         req.user = user;
 
+        // Restrict users who must change their temporary password.
+        if (user.mustChangePassword) {
+            const isAuthRoute = req.baseUrl.endsWith('/auth');
+
+            const allowedRoutes = [
+                isAuthRoute &&
+                req.method === 'GET' &&
+                req.path === '/me',
+
+                isAuthRoute &&
+                req.method === 'PATCH' &&
+                req.path === '/change-password',
+
+                isAuthRoute &&
+                req.method === 'POST' &&
+                req.path === '/logout',
+            ];
+
+            if (!allowedRoutes.some(Boolean)) {
+                return res.status(403).json({
+                    success: false,
+                    code: 'MUST_CHANGE_PASSWORD',
+                    message: 'Please change your temporary password before accessing other features.',
+                });
+            }
+        }
+
         next();
+
     } catch (error) {
         if (
             error.name === 'JsonWebTokenError' ||

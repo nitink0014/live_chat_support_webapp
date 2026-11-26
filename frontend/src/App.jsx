@@ -12,6 +12,7 @@ import { PropertyProvider } from './context/PropertyContext';
 import ProtectedRoute from './routes/ProtectedRoute';
 
 import LoginPage from './pages/LoginPage';
+import ChangePasswordPage from './pages/ChangePasswordPage';
 import CreateAdminPage from './pages/CreateAdminPage';
 
 import DashboardLayout from './layouts/DashboardLayout';
@@ -29,7 +30,6 @@ import SettingsPage from './pages/settings/SettingsPage';
 import SocketTestPage from './pages/SocketTestPage';
 import VisitorSocketTestPage from './pages/VisitorSocketTestPage';
 
-import AcceptInvitationPage from './pages/AcceptInvitationPage';
 import WidgetPreviewPage from './pages/WidgetPreviewPage';
 
 function App() {
@@ -37,13 +37,17 @@ function App() {
         <BrowserRouter>
             <AuthProvider>
                 <PropertyProvider>
-
                     <Routes>
 
                         {/* Default Route */}
                         <Route
                             path="/"
-                            element={<Navigate to="/dashboard" replace />}
+                            element={
+                                <Navigate
+                                    to="/dashboard"
+                                    replace
+                                />
+                            }
                         />
 
                         {/* Public Authentication Routes */}
@@ -53,13 +57,13 @@ function App() {
                         />
 
                         <Route
-                            path="/create-admin"
-                            element={<CreateAdminPage />}
+                            path="/change-password"
+                            element={<ChangePasswordPage />}
                         />
 
                         <Route
-                            path="/accept-invitation"
-                            element={<AcceptInvitationPage />}
+                            path="/create-admin"
+                            element={<CreateAdminPage />}
                         />
 
                         {/* Public Widget Preview */}
@@ -136,11 +140,15 @@ function App() {
                         {/* Unknown Routes */}
                         <Route
                             path="*"
-                            element={<Navigate to="/dashboard" replace />}
+                            element={
+                                <Navigate
+                                    to="/dashboard"
+                                    replace
+                                />
+                            }
                         />
 
                     </Routes>
-
                 </PropertyProvider>
             </AuthProvider>
         </BrowserRouter>

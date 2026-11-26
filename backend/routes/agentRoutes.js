@@ -2,11 +2,10 @@
 import express from 'express';
 
 import {
+    createAgent,
     getPropertyAgents,
-    getPendingInvitations,
     updateMemberRole,
     updateMemberStatus,
-    revokeInvitation,
     getAgentProperties,
     assignAgentProperties,
 } from '../controllers/agentController.js';
@@ -16,13 +15,13 @@ import propertyAccess from '../middleware/propertyAccessMiddleware.js';
 
 const router = express.Router();
 
-// Get members of the currently selected property
+// Create agent manually
+router.post('/create', protect, propertyAccess, createAgent);
+
+// Get members of selected property
 router.get('/', protect, propertyAccess, getPropertyAgents);
 
-// Get pending invitations
-router.get('/invitations', protect, propertyAccess, getPendingInvitations);
-
-// Get an agent's existing property assignments
+// Get agent property assignments
 router.get(
     '/:userId/properties',
     protect,
@@ -30,7 +29,7 @@ router.get(
     getAgentProperties
 );
 
-// Synchronize an agent's property assignments
+// Synchronize agent property assignments
 router.post(
     '/:userId/properties',
     protect,
@@ -46,20 +45,12 @@ router.patch(
     updateMemberRole
 );
 
-// Activate or deactivate a member
+// Activate or deactivate member
 router.patch(
     '/:membershipId/status',
     protect,
     propertyAccess,
     updateMemberStatus
-);
-
-// Revoke pending invitation
-router.patch(
-    '/invitations/:invitationId/revoke',
-    protect,
-    propertyAccess,
-    revokeInvitation
 );
 
 export default router;

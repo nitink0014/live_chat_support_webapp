@@ -1,9 +1,11 @@
 
 import { useState } from 'react';
+
 import {
     Link,
     Navigate,
     useLocation,
+    useNavigate,
 } from 'react-router-dom';
 
 import {
@@ -20,9 +22,14 @@ import {
 import { useAuth } from '../context/AuthContext';
 
 const LoginPage = () => {
-    const { login, isAuthenticated } = useAuth();
+    const {
+        login,
+        isAuthenticated,
+        mustChangePassword,
+    } = useAuth();
 
     const location = useLocation();
+    const navigate = useNavigate();
 
     const registeredEmail = location.state?.registered
         ? location.state.email || ''
@@ -37,8 +44,18 @@ const LoginPage = () => {
     const [loading, setLoading] = useState(false);
     const [error, setError] = useState('');
 
+    // Redirect already authenticated users.
     if (isAuthenticated) {
-        return <Navigate to="/dashboard" replace />;
+        return (
+            <Navigate
+                to={
+                    mustChangePassword
+                        ? '/change-password'
+                        : '/dashboard'
+                }
+                replace
+            />
+        );
     }
 
     const handleChange = (e) => {
@@ -70,15 +87,24 @@ const LoginPage = () => {
         try {
             setLoading(true);
 
-            await login({
+            const loggedInUser = await login({
                 email,
                 password,
             });
 
+            // Force first-time agents to change their password.
+            if (loggedInUser.mustChangePassword) {
+                navigate('/change-password', {
+                    replace: true,
+                });
+
+                return;
+            }
+
             const redirectTo =
                 location.state?.from?.pathname || '/dashboard';
 
-            window.location.replace(redirectTo);
+            navigate(redirectTo, { replace: true });
 
         } catch (err) {
             setError(
@@ -120,19 +146,21 @@ const LoginPage = () => {
 
                     <h1 className="text-4xl xl:text-5xl font-bold leading-tight mb-6">
                         Connect with your customers.
+
                         <span className="text-indigo-400">
                             {' '}Build better relationships.
                         </span>
                     </h1>
 
                     <p className="text-slate-400 text-lg leading-relaxed">
-                        Manage conversations, support teams, visitors, and
-                        customer interactions from one simple workspace.
+                        Manage conversations, support teams, visitors,
+                        and customer interactions from one simple workspace.
                     </p>
                 </div>
 
                 <div className="relative z-10 text-sm text-slate-500">
-                    © {new Date().getFullYear()} Chat Support. All rights reserved.
+                    © {new Date().getFullYear()} Chat Support.
+                    All rights reserved.
                 </div>
             </div>
 
@@ -177,7 +205,10 @@ const LoginPage = () => {
                         </div>
                     )}
 
-                    <form onSubmit={handleSubmit} className="space-y-5">
+                    <form
+                        onSubmit={handleSubmit}
+                        className="space-y-5"
+                    >
 
                         {/* Email */}
                         <div>
@@ -225,7 +256,11 @@ const LoginPage = () => {
 
                                 <input
                                     id="password"
-                                    type={showPassword ? 'text' : 'password'}
+                                    type={
+                                        showPassword
+                                            ? 'text'
+                                            : 'password'
+                                    }
                                     name="password"
                                     value={formData.password}
                                     onChange={handleChange}
@@ -237,7 +272,9 @@ const LoginPage = () => {
 
                                 <button
                                     type="button"
-                                    onClick={() => setShowPassword((prev) => !prev)}
+                                    onClick={() =>
+                                        setShowPassword((prev) => !prev)
+                                    }
                                     className="absolute right-4 top-1/2 -translate-y-1/2 text-slate-400 hover:text-slate-700"
                                     aria-label={
                                         showPassword
@@ -262,7 +299,10 @@ const LoginPage = () => {
                         >
                             {loading ? (
                                 <>
-                                    <Loader2 size={19} className="animate-spin" />
+                                    <Loader2
+                                        size={19}
+                                        className="animate-spin"
+                                    />
                                     Signing in...
                                 </>
                             ) : (
@@ -272,6 +312,7 @@ const LoginPage = () => {
                                 </>
                             )}
                         </button>
+
                     </form>
 
                     <p className="mt-8 text-center text-sm text-slate-500">

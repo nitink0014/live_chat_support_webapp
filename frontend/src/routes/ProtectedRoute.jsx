@@ -3,7 +3,12 @@ import { Navigate, Outlet, useLocation } from 'react-router-dom';
 import { useAuth } from '../context/AuthContext';
 
 const ProtectedRoute = () => {
-    const { isAuthenticated, authLoading } = useAuth();
+    const {
+        isAuthenticated,
+        authLoading,
+        mustChangePassword,
+    } = useAuth();
+
     const location = useLocation();
 
     if (authLoading) {
@@ -27,6 +32,11 @@ const ProtectedRoute = () => {
                 state={{ from: location }}
             />
         );
+    }
+
+    // Force users with temporary passwords to change them first.
+    if (mustChangePassword) {
+        return <Navigate to="/change-password" replace />;
     }
 
     return <Outlet />;

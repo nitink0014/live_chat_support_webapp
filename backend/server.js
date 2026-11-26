@@ -14,7 +14,6 @@ import initializeSocketServer from './sockets/socketServer.js';
 import authRoutes from './routes/authRoutes.js';
 import propertyRoutes from './routes/propertyRoutes.js';
 import pushSubscriptionRoutes from './routes/pushSubscriptionRoutes.js';
-import invitationRoutes from './routes/invitationRoutes.js';
 import agentRoutes from './routes/agentRoutes.js';
 import conversationRoutes from './routes/conversationRoutes.js';
 import widgetRoutes from './routes/widgetRoutes.js';
@@ -101,7 +100,6 @@ app.get('/api/health', (req, res) => {
 app.use('/api/auth', authRoutes);
 app.use('/api/properties', propertyRoutes);
 app.use('/api/notifications', pushSubscriptionRoutes);
-app.use('/api/invitations', invitationRoutes);
 app.use('/api/agents', agentRoutes);
 app.use('/api/conversations', conversationRoutes);
 app.use('/api/widgets', widgetRoutes);

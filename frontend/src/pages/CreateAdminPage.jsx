@@ -1,6 +1,7 @@
 
 import { useState } from 'react';
 import { Link, useNavigate } from 'react-router-dom';
+
 import {
     MessageCircle,
     User,
@@ -99,7 +100,9 @@ const CreateAdminPage = () => {
                 );
             }
 
-            setSuccess('Admin account created successfully! Redirecting to login...');
+            setSuccess(
+                'Admin account created successfully! Redirecting to login...'
+            );
 
             setTimeout(() => {
                 navigate('/login', {
@@ -131,7 +134,7 @@ const CreateAdminPage = () => {
     return (
         <div className="min-h-screen bg-slate-50 flex">
 
-            {/* Branding */}
+            {/* Branding Section */}
             <div className="hidden lg:flex lg:w-1/2 bg-slate-950 relative overflow-hidden flex-col justify-between p-12 text-white">
 
                 <div className="absolute -top-32 -left-32 w-96 h-96 bg-indigo-600/20 rounded-full blur-3xl" />
@@ -143,7 +146,7 @@ const CreateAdminPage = () => {
                         <MessageCircle size={24} />
                     </div>
 
-                    <span className="text-2xl font-bold">
+                    <span className="text-2xl font-bold tracking-tight">
                         Chat Support
                     </span>
                 </div>
@@ -167,11 +170,12 @@ const CreateAdminPage = () => {
                 </div>
             </div>
 
-            {/* Registration Form */}
+            {/* Registration Section */}
             <div className="w-full lg:w-1/2 flex items-center justify-center p-6 sm:p-10">
 
                 <div className="w-full max-w-lg">
 
+                    {/* Mobile Logo */}
                     <div className="flex lg:hidden items-center justify-center gap-3 mb-8">
                         <div className="w-10 h-10 rounded-xl bg-indigo-600 text-white flex items-center justify-center">
                             <MessageCircle size={22} />
@@ -227,6 +231,7 @@ const CreateAdminPage = () => {
                                     className={`${inputClass} pl-11`}
                                     minLength={2}
                                     maxLength={80}
+                                    autoComplete="name"
                                     required
                                 />
                             </div>
@@ -308,12 +313,12 @@ const CreateAdminPage = () => {
                             </div>
                         </div>
 
+                        {/* Organization Details */}
                         <div className="border-t border-slate-200 pt-5">
                             <h3 className="font-semibold text-slate-900 mb-4">
                                 Organization Details
                             </h3>
 
-                            {/* Organization */}
                             <div className="mb-4">
                                 <label className={labelClass}>
                                     Organization Name
@@ -337,7 +342,6 @@ const CreateAdminPage = () => {
                                 </div>
                             </div>
 
-                            {/* Property */}
                             <div className="mb-4">
                                 <label className={labelClass}>
                                     Website / Property Name
@@ -361,7 +365,6 @@ const CreateAdminPage = () => {
                                 </div>
                             </div>
 
-                            {/* Website URL */}
                             <div>
                                 <label className={labelClass}>
                                     Website URL

@@ -42,6 +42,13 @@ const userSchema = new mongoose.Schema(
             type: Date,
             default: null,
         },
+
+        // Require agents to change their temporary password
+        // when they log in for the first time.
+        mustChangePassword: {
+            type: Boolean,
+            default: false,
+        },
     },
     {
         timestamps: true,

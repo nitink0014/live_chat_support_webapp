@@ -1,12 +1,13 @@
 
 import mongoose from 'mongoose';
+import bcrypt from 'bcryptjs';
 
+import User from '../models/User.js';
 import Property from '../models/Property.js';
 import PropertyMember from '../models/PropertyMember.js';
-import Invitation from '../models/Invitation.js';
 
 // ==========================================
-// GET ALL MEMBERS OF THE SELECTED PROPERTY
+// GET ALL MEMBERS OF SELECTED PROPERTY
 // ==========================================
 
 export const getPropertyAgents = async (req, res) => {
@@ -17,7 +18,7 @@ export const getPropertyAgents = async (req, res) => {
         })
             .populate({
                 path: 'user',
-                select: 'name email status',
+                select: 'name email status mustChangePassword',
             })
             .sort({ joinedAt: -1 });
 
@@ -51,54 +52,154 @@ export const getPropertyAgents = async (req, res) => {
 
 
 // ==========================================
-// GET PENDING INVITATIONS
+// CREATE AGENT ACCOUNT
+// ADMIN ONLY
 // ==========================================
 
-export const getPendingInvitations = async (req, res) => {
+export const createAgent = async (req, res) => {
+    let session;
+
     try {
-        if (!req.membership.permissions.manageAgents) {
+        if (req.membership?.permissions?.manageAgents !== true) {
             return res.status(403).json({
                 success: false,
-                message: 'You do not have permission to manage agents.',
+                message: 'You do not have permission to create agents.',
             });
         }
 
-        const invitations = await Invitation.find({
-            organization: req.organizationId,
-            property: req.propertyId,
-            status: 'pending',
-            expiresAt: { $gt: new Date() },
-        })
-            .populate('invitedBy', 'name email')
-            .sort({ createdAt: -1 });
+        const { name, email, password } = req.body || {};
 
-        return res.status(200).json({
-            success: true,
-            count: invitations.length,
-            invitations: invitations.map((invitation) => ({
-                invitationId: invitation._id,
-                email: invitation.email,
-                role: invitation.role,
-                status: invitation.status,
-                invitedBy: invitation.invitedBy
-                    ? {
-                        name: invitation.invitedBy.name,
-                        email: invitation.invitedBy.email,
-                    }
-                    : null,
-                expiresAt: invitation.expiresAt,
-                createdAt: invitation.createdAt,
-            })),
+        if (
+            typeof name !== 'string' ||
+            typeof email !== 'string' ||
+            typeof password !== 'string'
+        ) {
+            return res.status(400).json({
+                success: false,
+                message: 'Name, email and password are required.',
+            });
+        }
+
+        const normalizedName = name.trim();
+        const normalizedEmail = email.trim().toLowerCase();
+
+        if (normalizedName.length < 2 || normalizedName.length > 80) {
+            return res.status(400).json({
+                success: false,
+                message: 'Name must be between 2 and 80 characters.',
+            });
+        }
+
+        if (!/^[^\s@]+@[^\s@]+\.[^\s@]+$/.test(normalizedEmail)) {
+            return res.status(400).json({
+                success: false,
+                message: 'Please enter a valid email address.',
+            });
+        }
+
+        if (password.length < 8 || password.length > 128) {
+            return res.status(400).json({
+                success: false,
+                message: 'Password must contain between 8 and 128 characters.',
+            });
+        }
+
+        if (!req.organizationId || !req.propertyId) {
+            return res.status(400).json({
+                success: false,
+                message: 'Organization or property context is missing.',
+            });
+        }
+
+        const existingUser = await User.findOne({
+            email: normalizedEmail,
         });
+
+        if (existingUser) {
+            return res.status(409).json({
+                success: false,
+                message: 'An account with this email already exists.',
+            });
+        }
+
+        const hashedPassword = await bcrypt.hash(password, 12);
+
+        session = await mongoose.startSession();
+
+        let createdUser;
+        let createdMembership;
+
+        await session.withTransaction(async () => {
+            const [user] = await User.create(
+                [{
+                    name: normalizedName,
+                    email: normalizedEmail,
+                    password: hashedPassword,
+                    mustChangePassword: true,
+                    status: 'active',
+                }],
+                { session }
+            );
+
+            const [membership] = await PropertyMember.create(
+                [{
+                    user: user._id,
+                    organization: req.organizationId,
+                    property: req.propertyId,
+                    role: 'agent',
+                    status: 'active',
+                    permissions: {
+                        manageAgents: false,
+                        manageSettings: false,
+                        manageWidget: false,
+                        manageConversations: true,
+                        viewReports: false,
+                    },
+                }],
+                { session }
+            );
+
+            createdUser = user;
+            createdMembership = membership;
+        });
+
+        return res.status(201).json({
+            success: true,
+            message: 'Agent account created successfully.',
+            agent: {
+                userId: createdUser._id,
+                membershipId: createdMembership._id,
+                name: createdUser.name,
+                email: createdUser.email,
+                role: createdMembership.role,
+                membershipStatus: createdMembership.status,
+                mustChangePassword: true,
+            },
+        });
+
     } catch (error) {
-        console.error('Get pending invitations error:', error);
+        console.error('Create agent error:', error);
+
+        if (error.code === 11000) {
+            return res.status(409).json({
+                success: false,
+                message: 'An account with this email already exists.',
+            });
+        }
 
         return res.status(500).json({
             success: false,
-            message: 'Failed to retrieve pending invitations.',
+            message: 'Unable to create agent account.',
         });
+    } finally {
+        if (session) {
+            await session.endSession();
+        }
     }
 };
+
+
+// ==========================================
 
 
 // ==========================================
@@ -107,7 +208,7 @@ export const getPendingInvitations = async (req, res) => {
 
 export const updateMemberRole = async (req, res) => {
     try {
-        if (!req.membership.permissions.manageAgents) {
+        if (req.membership.permissions?.manageAgents !== true) {
             return res.status(403).json({
                 success: false,
                 message: 'You do not have permission to manage agents.',
@@ -215,7 +316,7 @@ export const updateMemberRole = async (req, res) => {
 
 export const updateMemberStatus = async (req, res) => {
     try {
-        if (!req.membership.permissions.manageAgents) {
+        if (req.membership.permissions?.manageAgents !== true) {
             return res.status(403).json({
                 success: false,
                 message: 'You do not have permission to manage agents.',
@@ -235,7 +336,7 @@ export const updateMemberStatus = async (req, res) => {
         if (!['active', 'inactive'].includes(status)) {
             return res.status(400).json({
                 success: false,
-                message: 'Status must be either active or inactive.',
+                message: 'Status must be active or inactive.',
             });
         }
 
@@ -303,72 +404,12 @@ export const updateMemberStatus = async (req, res) => {
 
 
 // ==========================================
-// REVOKE PENDING INVITATION
-// ==========================================
-
-export const revokeInvitation = async (req, res) => {
-    try {
-        if (!req.membership.permissions.manageAgents) {
-            return res.status(403).json({
-                success: false,
-                message: 'You do not have permission to manage agents.',
-            });
-        }
-
-        const { invitationId } = req.params;
-
-        if (!mongoose.Types.ObjectId.isValid(invitationId)) {
-            return res.status(400).json({
-                success: false,
-                message: 'Invalid invitation ID.',
-            });
-        }
-
-        const invitation = await Invitation.findOne({
-            _id: invitationId,
-            organization: req.organizationId,
-            property: req.propertyId,
-            status: 'pending',
-            expiresAt: { $gt: new Date() },
-        });
-
-        if (!invitation) {
-            return res.status(404).json({
-                success: false,
-                message: 'Pending invitation not found or already expired.',
-            });
-        }
-
-        invitation.status = 'revoked';
-        await invitation.save();
-
-        return res.status(200).json({
-            success: true,
-            message: 'Invitation revoked successfully.',
-            invitation: {
-                invitationId: invitation._id,
-                email: invitation.email,
-                status: invitation.status,
-            },
-        });
-    } catch (error) {
-        console.error('Revoke invitation error:', error);
-
-        return res.status(500).json({
-            success: false,
-            message: 'Failed to revoke invitation.',
-        });
-    }
-};
-
-
-// ==========================================
-// GET AN AGENT'S EXISTING PROPERTY ASSIGNMENTS
+// GET AGENT PROPERTY ASSIGNMENTS
 // ==========================================
 
 export const getAgentProperties = async (req, res) => {
     try {
-        if (!req.membership.permissions.manageAgents) {
+        if (req.membership.permissions?.manageAgents !== true) {
             return res.status(403).json({
                 success: false,
                 message: 'You do not have permission to manage agents.',
@@ -384,8 +425,6 @@ export const getAgentProperties = async (req, res) => {
             });
         }
 
-        // Find properties where the current admin has permission
-        // to manage agents.
         const adminMemberships = await PropertyMember.find({
             user: req.user._id,
             organization: req.organizationId,
@@ -398,7 +437,6 @@ export const getAgentProperties = async (req, res) => {
             (membership) => membership.property
         );
 
-        // Verify the target agent belongs to this organization.
         const agentMembership = await PropertyMember.findOne({
             user: userId,
             organization: req.organizationId,
@@ -412,7 +450,6 @@ export const getAgentProperties = async (req, res) => {
             });
         }
 
-        // Return only active agent memberships in manageable properties.
         const memberships = await PropertyMember.find({
             user: userId,
             organization: req.organizationId,
@@ -444,7 +481,7 @@ export const getAgentProperties = async (req, res) => {
 
 export const assignAgentProperties = async (req, res) => {
     try {
-        if (!req.membership.permissions.manageAgents) {
+        if (req.membership.permissions?.manageAgents !== true) {
             return res.status(403).json({
                 success: false,
                 message: 'You do not have permission to manage agents.',
@@ -461,8 +498,6 @@ export const assignAgentProperties = async (req, res) => {
             });
         }
 
-        // Empty array is allowed. It means remove all assignments
-        // within the current admin's manageable properties.
         if (!Array.isArray(propertyIds)) {
             return res.status(400).json({
                 success: false,
@@ -481,7 +516,6 @@ export const assignAgentProperties = async (req, res) => {
             ...new Set(propertyIds.map((id) => id.toString())),
         ];
 
-        // Find all properties the current admin can manage.
         const adminMemberships = await PropertyMember.find({
             user: req.user._id,
             organization: req.organizationId,
@@ -494,19 +528,13 @@ export const assignAgentProperties = async (req, res) => {
             (membership) => membership.property.toString()
         );
 
-        // Do not allow changes to properties outside admin access.
-        const hasUnauthorizedProperty = selectedIds.some(
-            (id) => !manageableIds.includes(id)
-        );
-
-        if (hasUnauthorizedProperty) {
+        if (selectedIds.some((id) => !manageableIds.includes(id))) {
             return res.status(403).json({
                 success: false,
                 message: 'You cannot manage one or more selected properties.',
             });
         }
 
-        // Confirm target user is an agent in this organization.
         const agentMembership = await PropertyMember.findOne({
             user: userId,
             organization: req.organizationId,
@@ -520,7 +548,6 @@ export const assignAgentProperties = async (req, res) => {
             });
         }
 
-        // Validate selected properties.
         const selectedProperties = await Property.find({
             _id: { $in: selectedIds },
             organization: req.organizationId,
@@ -538,7 +565,6 @@ export const assignAgentProperties = async (req, res) => {
         const alreadyAssigned = [];
         const deactivated = [];
 
-        // STEP 1: Create or reactivate selected properties.
         for (const property of selectedProperties) {
             let membership = await PropertyMember.findOne({
                 user: userId,
@@ -547,13 +573,11 @@ export const assignAgentProperties = async (req, res) => {
             });
 
             if (membership) {
-                // Never change an admin membership.
                 if (membership.role === 'admin') {
                     alreadyAssigned.push({
                         propertyId: property._id,
                         propertyName: property.name,
                     });
-
                     continue;
                 }
 
@@ -596,9 +620,6 @@ export const assignAgentProperties = async (req, res) => {
             });
         }
 
-        // STEP 2: Deactivate unchecked properties.
-        // This query is restricted to properties the current admin
-        // is authorized to manage.
         const uncheckedPropertyIds = manageableIds.filter(
             (id) => !selectedIds.includes(id)
         );
@@ -613,11 +634,6 @@ export const assignAgentProperties = async (req, res) => {
             });
 
             for (const membership of membershipsToDeactivate) {
-                // Extra safety: only deactivate agent memberships.
-                if (membership.role !== 'agent') {
-                    continue;
-                }
-
                 membership.status = 'inactive';
                 await membership.save();
 
@@ -655,3 +671,5 @@ export const assignAgentProperties = async (req, res) => {
         });
     }
 };
+
+

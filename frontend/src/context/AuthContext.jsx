@@ -14,7 +14,6 @@ export const AuthProvider = ({ children }) => {
     const [user, setUser] = useState(null);
     const [authLoading, setAuthLoading] = useState(true);
 
-    // Check whether the user already has a valid session.
     const refreshUser = async () => {
         try {
             const response = await api.get('/auth/me');
@@ -32,7 +31,6 @@ export const AuthProvider = ({ children }) => {
         }
     };
 
-    // Check session when the application first loads.
     useEffect(() => {
         const initializeAuth = async () => {
             await refreshUser();
@@ -49,7 +47,6 @@ export const AuthProvider = ({ children }) => {
             throw new Error(response.data.message || 'Login failed.');
         }
 
-        // Store the user returned by the backend.
         setUser(response.data.user);
 
         return response.data.user;
@@ -63,15 +60,20 @@ export const AuthProvider = ({ children }) => {
         }
     };
 
+    const refreshCurrentUser = async () => {
+        return refreshUser();
+    };
+
     return (
         <AuthContext.Provider
             value={{
                 user,
                 authLoading,
                 isAuthenticated: Boolean(user),
+                mustChangePassword: user?.mustChangePassword === true,
                 login,
                 logout,
-                refreshUser,
+                refreshUser: refreshCurrentUser,
             }}
         >
             {children}
