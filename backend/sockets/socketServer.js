@@ -1,0 +1,958 @@
+
+import { Server } from 'socket.io';
+import jwt from 'jsonwebtoken';
+
+import User from '../models/User.js';
+import Property from '../models/Property.js';
+import Organization from '../models/Organization.js';
+import PropertyMember from '../models/PropertyMember.js';
+import Widget from '../models/Widget.js';
+import Visitor from '../models/Visitor.js';
+import Conversation from '../models/Conversation.js';
+import Message from '../models/Message.js';
+
+import { sendPushNotification } from '../services/pushNotificationService.js';
+
+// ==========================================
+// COOKIE HELPER
+// ==========================================
+
+const getCookie = (cookieHeader, cookieName) => {
+    if (!cookieHeader) return null;
+
+    const cookies = cookieHeader.split(';');
+
+    for (const cookie of cookies) {
+        const [name, ...valueParts] = cookie.trim().split('=');
+
+        if (name === cookieName) {
+            return decodeURIComponent(valueParts.join('='));
+        }
+    }
+
+    return null;
+};
+
+// ==========================================
+// DOMAIN VALIDATION
+// ==========================================
+
+const isAllowedOrigin = (origin, allowedDomains = []) => {
+    if (!origin) return false;
+
+    try {
+        const hostname = new URL(origin).hostname.toLowerCase();
+
+        return allowedDomains.some((domain) => {
+            const allowedHost = domain
+                .trim()
+                .replace(/^https?:\/\//i, '')
+                .split('/')[0]
+                .split(':')[0]
+                .toLowerCase();
+
+            return hostname === allowedHost;
+        });
+    } catch {
+        return false;
+    }
+};
+
+// ==========================================
+// ROOM HELPERS
+// ==========================================
+
+const getPropertyRoom = (organizationId, propertyId) =>
+    `property:${organizationId}:${propertyId}:agents`;
+
+const getConversationRoom = (conversationId) =>
+    `conversation:${conversationId}`;
+
+const getVisitorRoom = (
+    organizationId,
+    propertyId,
+    visitorMongoId
+) =>
+    `visitor:${organizationId}:${propertyId}:${visitorMongoId}`;
+
+// ==========================================
+// AUTHENTICATE AGENT
+// ==========================================
+
+const authenticateAgent = async (socket) => {
+    const cookieHeader = socket.handshake.headers.cookie;
+
+    const token = getCookie(
+        cookieHeader,
+        'chat_support_token'
+    );
+
+    if (!token) {
+        throw new Error('Authentication required.');
+    }
+
+    const decoded = jwt.verify(
+        token,
+        process.env.JWT_SECRET
+    );
+
+    const user = await User.findById(decoded.id);
+
+    if (!user || user.status !== 'active') {
+        throw new Error('Your user account is not active.');
+    }
+
+    const { propertyId } = socket.handshake.auth || {};
+
+    if (!propertyId || !/^[a-f\d]{24}$/i.test(propertyId)) {
+        throw new Error('A valid property ID is required.');
+    }
+
+    const property = await Property.findOne({
+        _id: propertyId,
+        status: 'active',
+    });
+
+    if (!property) {
+        throw new Error('Property not found or inactive.');
+    }
+
+    const organization = await Organization.findOne({
+        _id: property.organization,
+        status: 'active',
+    });
+
+    if (!organization) {
+        throw new Error('Organization not found or inactive.');
+    }
+
+    const membership = await PropertyMember.findOne({
+        user: user._id,
+        organization: organization._id,
+        property: property._id,
+        status: 'active',
+    });
+
+    if (!membership) {
+        throw new Error('You do not have access to this property.');
+    }
+
+    socket.data.role = 'agent';
+    socket.data.userId = user._id.toString();
+    socket.data.propertyId = property._id.toString();
+    socket.data.organizationId = organization._id.toString();
+    socket.data.membershipId = membership._id.toString();
+    socket.data.permissions = membership.permissions;
+
+    return true;
+};
+
+// ==========================================
+// AUTHENTICATE VISITOR
+// ==========================================
+
+const authenticateVisitor = async (socket) => {
+    const {
+        publicKey,
+        visitorId,
+        currentPage,
+    } = socket.handshake.auth || {};
+
+    if (!publicKey || !visitorId || !currentPage) {
+        throw new Error(
+            'Visitor publicKey, visitorId and currentPage are required.'
+        );
+    }
+
+    const widget = await Widget.findOne({
+        publicKey,
+        isEnabled: true,
+    });
+
+    if (!widget) {
+        throw new Error('Invalid or disabled widget.');
+    }
+
+    const property = await Property.findOne({
+        _id: widget.property,
+        organization: widget.organization,
+        status: 'active',
+    });
+
+    if (!property) {
+        throw new Error('Property not found or inactive.');
+    }
+
+    const organization = await Organization.findOne({
+        _id: widget.organization,
+        status: 'active',
+    });
+
+    if (!organization) {
+        throw new Error('Organization not found or inactive.');
+    }
+
+    const origin = socket.handshake.headers.origin;
+
+    if (!isAllowedOrigin(origin, property.allowedDomains)) {
+        throw new Error('This website domain is not allowed.');
+    }
+
+    const visitor = await Visitor.findOne({
+        organization: organization._id,
+        property: property._id,
+        widget: widget._id,
+        visitorId,
+    });
+
+    if (!visitor) {
+        throw new Error(
+            'Visitor not found. Please track the visitor first.'
+        );
+    }
+
+    socket.data.role = 'visitor';
+    socket.data.visitorId = visitorId;
+    socket.data.visitorMongoId = visitor._id.toString();
+    socket.data.widgetId = widget._id.toString();
+    socket.data.propertyId = property._id.toString();
+    socket.data.organizationId = organization._id.toString();
+    socket.data.currentPage = currentPage;
+
+    return true;
+};
+
+// ==========================================
+// JOIN CONVERSATION
+// ==========================================
+
+const joinConversation = async (socket, conversationId) => {
+    if (!conversationId || !/^[a-f\d]{24}$/i.test(conversationId)) {
+        throw new Error('A valid conversation ID is required.');
+    }
+
+    const conversation = await Conversation.findOne({
+        _id: conversationId,
+        organization: socket.data.organizationId,
+        property: socket.data.propertyId,
+    });
+
+    if (!conversation) {
+        throw new Error('Conversation not found.');
+    }
+
+    if (socket.data.role === 'visitor') {
+        const visitorOwnsConversation =
+            conversation.visitor.toString() === socket.data.visitorMongoId &&
+            conversation.widget.toString() === socket.data.widgetId;
+
+        if (!visitorOwnsConversation) {
+            throw new Error('You cannot access this conversation.');
+        }
+    }
+
+    if (socket.data.role === 'agent') {
+        if (!socket.data.permissions?.manageConversations) {
+            throw new Error(
+                'You do not have permission to access conversations.'
+            );
+        }
+    }
+
+    await socket.join(
+        getConversationRoom(conversationId)
+    );
+
+    return conversation;
+};
+
+// ==========================================
+// PUSH NOTIFICATION HELPER
+// ==========================================
+
+const notifyAgentsAboutVisitorMessage = async ({
+    conversation,
+    content,
+}) => {
+    try {
+        let recipientIds = [];
+
+        // ASSIGNED CONVERSATION:
+        // Notify only the assigned agent.
+
+        if (conversation.assignedAgent) {
+            const assignedAgentId = String(
+                conversation.assignedAgent._id ||
+                conversation.assignedAgent
+            );
+
+            const membership = await PropertyMember.findOne({
+                user: assignedAgentId,
+                organization: conversation.organization,
+                property: conversation.property,
+                status: 'active',
+                'permissions.manageConversations': true,
+            }).populate({
+                path: 'user',
+                match: {
+                    status: 'active',
+                },
+                select: '_id',
+            });
+
+            if (membership?.user?._id) {
+                recipientIds = [
+                    membership.user._id,
+                ];
+            }
+        }
+
+        // UNASSIGNED CONVERSATION:
+        // Notify all eligible active agents.
+
+        else {
+            const memberships = await PropertyMember.find({
+                organization: conversation.organization,
+                property: conversation.property,
+                status: 'active',
+                'permissions.manageConversations': true,
+            }).populate({
+                path: 'user',
+                match: {
+                    status: 'active',
+                },
+                select: '_id',
+            });
+
+            recipientIds = memberships
+                .filter((membership) => membership.user?._id)
+                .map((membership) => membership.user._id);
+        }
+
+        if (recipientIds.length === 0) {
+            console.log(
+                'No eligible agents found for push notification.'
+            );
+
+            return;
+        }
+
+        const messagePreview =
+            content.length > 120
+                ? `${content.substring(0, 120)}...`
+                : content;
+
+        const results = await Promise.allSettled(
+            recipientIds.map((userId) =>
+                sendPushNotification({
+                    userId,
+                    propertyId: conversation.property,
+                    title: 'New visitor message',
+                    message: messagePreview,
+                    url: '/agent/dashboard',
+                })
+            )
+        );
+
+        const successful = results.filter(
+            (result) => result.status === 'fulfilled'
+        ).length;
+
+        const failed = results.filter(
+            (result) => result.status === 'rejected'
+        ).length;
+
+        console.log('Visitor push notification results:', {
+            recipients: recipientIds.length,
+            successful,
+            failed,
+        });
+
+    } catch (error) {
+        console.error(
+            'Push notification error:',
+            error.message
+        );
+    }
+};
+
+// ==========================================
+// SEND AND SAVE MESSAGE
+// ==========================================
+
+const handleSendMessage = async (
+    io,
+    socket,
+    data,
+    callback
+) => {
+    try {
+        if (typeof callback !== 'function') return;
+
+        const {
+            conversationId,
+            content,
+        } = data || {};
+
+        if (
+            !conversationId ||
+            !/^[a-f\d]{24}$/i.test(conversationId)
+        ) {
+            throw new Error(
+                'A valid conversation ID is required.'
+            );
+        }
+
+        if (
+            typeof content !== 'string' ||
+            !content.trim()
+        ) {
+            throw new Error(
+                'Message content is required.'
+            );
+        }
+
+        const cleanContent = content.trim();
+
+        if (cleanContent.length > 5000) {
+            throw new Error(
+                'Message cannot exceed 5000 characters.'
+            );
+        }
+
+        const conversationFilter = {
+            _id: conversationId,
+            organization: socket.data.organizationId,
+            property: socket.data.propertyId,
+            status: 'open',
+        };
+
+        // Visitor can only send messages
+        // to their own conversation.
+
+        if (socket.data.role === 'visitor') {
+            conversationFilter.visitor =
+                socket.data.visitorMongoId;
+
+            conversationFilter.widget =
+                socket.data.widgetId;
+        }
+
+        // Agent permission check.
+
+        if (socket.data.role === 'agent') {
+            if (!socket.data.permissions?.manageConversations) {
+                throw new Error(
+                    'You do not have permission to send messages.'
+                );
+            }
+        }
+
+        const conversation = await Conversation.findOne(
+            conversationFilter
+        );
+
+        if (!conversation) {
+            throw new Error(
+                'Open conversation not found or access denied.'
+            );
+        }
+
+        const senderType = socket.data.role;
+
+        const sender =
+            senderType === 'agent'
+                ? socket.data.userId
+                : null;
+
+        // Save message.
+
+        const message = await Message.create({
+            organization: socket.data.organizationId,
+            property: socket.data.propertyId,
+            conversation: conversation._id,
+            senderType,
+            sender,
+            content: cleanContent,
+            messageType: 'text',
+            status: 'sent',
+        });
+
+        // Update conversation.
+
+        conversation.lastMessage = cleanContent;
+        conversation.lastMessageSenderType = senderType;
+        conversation.lastMessageAt = new Date();
+
+        await conversation.save();
+
+        const messageData = message.toObject();
+
+        const conversationRoom =
+            getConversationRoom(conversationId);
+
+        const propertyRoom = getPropertyRoom(
+            socket.data.organizationId,
+            socket.data.propertyId
+        );
+
+        await socket.join(conversationRoom);
+
+        // Broadcast normal message.
+
+        io.to(conversationRoom)
+            .to(propertyRoom)
+            .emit('message:new', messageData);
+
+        // Broadcast conversation update.
+
+        io.to(propertyRoom).emit(
+            'conversation:updated',
+            {
+                conversationId: conversation._id.toString(),
+                lastMessage: cleanContent,
+                lastMessageSenderType: senderType,
+                lastMessageAt: conversation.lastMessageAt,
+            }
+        );
+
+        // ==================================
+        // VISITOR MESSAGE NOTIFICATIONS
+        // ==================================
+
+        if (senderType === 'visitor') {
+            // Get visitor information.
+
+            const visitor = await Visitor.findOne({
+                _id: conversation.visitor,
+                organization: conversation.organization,
+                property: conversation.property,
+            }).select('name email');
+
+            // Get assigned agent ID.
+
+            const assignedAgentId = conversation.assignedAgent
+                ? String(
+                    conversation.assignedAgent._id ||
+                    conversation.assignedAgent
+                )
+                : null;
+
+            // Enriched notification payload.
+
+            const notificationData = {
+                ...messageData,
+
+                conversationId:
+                    conversation._id.toString(),
+
+                visitorName:
+                    visitor?.name || null,
+
+                visitorEmail:
+                    visitor?.email || null,
+
+                isAssigned:
+                    Boolean(assignedAgentId),
+
+                assignedAgentId,
+            };
+
+            // Send in-app notification event.
+
+            io.to(propertyRoom).emit(
+                'notification:visitor-message',
+                notificationData
+            );
+
+            // Send browser push notification.
+
+            void notifyAgentsAboutVisitorMessage({
+                conversation,
+                content: cleanContent,
+            });
+        }
+
+        callback({
+            success: true,
+            message: 'Message sent successfully.',
+            data: messageData,
+        });
+
+    } catch (error) {
+        callback({
+            success: false,
+            message:
+                error.message ||
+                'Unable to send message.',
+        });
+    }
+};
+
+// ==========================================
+// TYPING INDICATOR HANDLER
+// ==========================================
+
+const handleTyping = async (
+    socket,
+    data,
+    isTyping
+) => {
+    try {
+        const { conversationId } = data || {};
+
+        if (
+            !conversationId ||
+            !/^[a-f\d]{24}$/i.test(conversationId)
+        ) {
+            return;
+        }
+
+        const conversationRoom =
+            getConversationRoom(conversationId);
+
+        if (!socket.rooms.has(conversationRoom)) {
+            return;
+        }
+
+        const conversation = await Conversation.findOne({
+            _id: conversationId,
+            organization: socket.data.organizationId,
+            property: socket.data.propertyId,
+            status: 'open',
+        }).select('_id');
+
+        if (!conversation) {
+            return;
+        }
+
+        socket.to(conversationRoom).emit(
+            'typing:update',
+            {
+                conversationId,
+                role: socket.data.role,
+                isTyping,
+            }
+        );
+
+    } catch (error) {
+        console.error(
+            'Typing event error:',
+            error.message
+        );
+    }
+};
+
+// ==========================================
+// VISITOR ONLINE STATUS
+// ==========================================
+
+const setVisitorOnline = async (
+    io,
+    socket
+) => {
+    if (socket.data.role !== 'visitor') return;
+
+    const visitorRoom = getVisitorRoom(
+        socket.data.organizationId,
+        socket.data.propertyId,
+        socket.data.visitorMongoId
+    );
+
+    await socket.join(visitorRoom);
+
+    const lastSeen = new Date();
+
+    const visitor = await Visitor.findOneAndUpdate(
+        {
+            _id: socket.data.visitorMongoId,
+            organization: socket.data.organizationId,
+            property: socket.data.propertyId,
+        },
+        {
+            $set: {
+                isOnline: true,
+                lastSeen,
+                currentPage: socket.data.currentPage,
+            },
+        },
+        {
+            new: true,
+        }
+    );
+
+    if (!visitor) return;
+
+    const propertyRoom = getPropertyRoom(
+        socket.data.organizationId,
+        socket.data.propertyId
+    );
+
+    io.to(propertyRoom).emit(
+        'visitor:status',
+        {
+            visitorMongoId: socket.data.visitorMongoId,
+            visitorId: socket.data.visitorId,
+            isOnline: true,
+            lastSeen,
+            currentPage: socket.data.currentPage,
+        }
+    );
+};
+
+// ==========================================
+// VISITOR OFFLINE STATUS
+// ==========================================
+
+const handleVisitorDisconnect = (
+    io,
+    socket
+) => {
+    if (socket.data.role !== 'visitor') return;
+
+    const visitorRoom = getVisitorRoom(
+        socket.data.organizationId,
+        socket.data.propertyId,
+        socket.data.visitorMongoId
+    );
+
+    setTimeout(async () => {
+        try {
+            const activeSockets = await io
+                .in(visitorRoom)
+                .fetchSockets();
+
+            if (activeSockets.length > 0) return;
+
+            const lastSeen = new Date();
+
+            const visitor = await Visitor.findOneAndUpdate(
+                {
+                    _id: socket.data.visitorMongoId,
+                    organization: socket.data.organizationId,
+                    property: socket.data.propertyId,
+                },
+                {
+                    $set: {
+                        isOnline: false,
+                        lastSeen,
+                    },
+                },
+                {
+                    new: true,
+                }
+            );
+
+            if (!visitor) return;
+
+            const propertyRoom = getPropertyRoom(
+                socket.data.organizationId,
+                socket.data.propertyId
+            );
+
+            io.to(propertyRoom).emit(
+                'visitor:status',
+                {
+                    visitorMongoId: socket.data.visitorMongoId,
+                    visitorId: socket.data.visitorId,
+                    isOnline: false,
+                    lastSeen,
+                }
+            );
+
+        } catch (error) {
+            console.error(
+                'Visitor offline status error:',
+                error.message
+            );
+        }
+    }, 2000);
+};
+
+// ==========================================
+// INITIALIZE SOCKET SERVER
+// ==========================================
+
+const initializeSocketServer = (httpServer) => {
+    const io = new Server(httpServer, {
+        cors: {
+            origin: true,
+            credentials: true,
+        },
+    });
+
+    // ======================================
+    // SOCKET AUTHENTICATION
+    // ======================================
+
+    io.use(async (socket, next) => {
+        try {
+            const { role } =
+                socket.handshake.auth || {};
+
+            if (role === 'agent') {
+                await authenticateAgent(socket);
+            } else if (role === 'visitor') {
+                await authenticateVisitor(socket);
+            } else {
+                throw new Error(
+                    'Invalid socket connection role.'
+                );
+            }
+
+            next();
+
+        } catch (error) {
+            console.error(
+                'Socket authentication failed:',
+                error.message
+            );
+
+            next(
+                new Error(
+                    error.message ||
+                    'Socket authentication failed.'
+                )
+            );
+        }
+    });
+
+    // ======================================
+    // SOCKET CONNECTION
+    // ======================================
+
+    io.on('connection', async (socket) => {
+        console.log(
+            `Socket connected: ${socket.id} | Role: ${socket.data.role}`
+        );
+
+        try {
+            // AGENT CONNECTION.
+
+            if (socket.data.role === 'agent') {
+                const propertyRoom = getPropertyRoom(
+                    socket.data.organizationId,
+                    socket.data.propertyId
+                );
+
+                await socket.join(propertyRoom);
+            }
+
+            // VISITOR CONNECTION.
+
+            if (socket.data.role === 'visitor') {
+                await setVisitorOnline(io, socket);
+
+                const conversation = await Conversation.findOne({
+                    organization: socket.data.organizationId,
+                    property: socket.data.propertyId,
+                    widget: socket.data.widgetId,
+                    visitor: socket.data.visitorMongoId,
+                    status: 'open',
+                });
+
+                if (conversation) {
+                    await socket.join(
+                        getConversationRoom(
+                            conversation._id.toString()
+                        )
+                    );
+
+                    socket.emit(
+                        'conversation:joined',
+                        {
+                            conversationId:
+                                conversation._id.toString(),
+                        }
+                    );
+                }
+            }
+
+        } catch (error) {
+            console.error(
+                'Socket connection setup error:',
+                error.message
+            );
+
+            socket.disconnect(true);
+            return;
+        }
+
+        // ==================================
+        // CONVERSATION JOIN EVENT
+        // ==================================
+
+        socket.on(
+            'conversation:join',
+            async (data, callback) => {
+                try {
+                    const conversation = await joinConversation(
+                        socket,
+                        data?.conversationId
+                    );
+
+                    if (typeof callback === 'function') {
+                        callback({
+                            success: true,
+                            message: 'Conversation joined successfully.',
+                            conversationId:
+                                conversation._id.toString(),
+                        });
+                    }
+
+                } catch (error) {
+                    if (typeof callback === 'function') {
+                        callback({
+                            success: false,
+                            message: error.message,
+                        });
+                    }
+                }
+            }
+        );
+
+        // ==================================
+        // MESSAGE EVENT
+        // ==================================
+
+        socket.on(
+            'message:send',
+            (data, callback) => {
+                handleSendMessage(
+                    io,
+                    socket,
+                    data,
+                    callback
+                );
+            }
+        );
+
+        // ==================================
+        // TYPING EVENTS
+        // ==================================
+
+        socket.on('typing:start', (data) => {
+            handleTyping(socket, data, true);
+        });
+
+        socket.on('typing:stop', (data) => {
+            handleTyping(socket, data, false);
+        });
+
+        // ==================================
+        // DISCONNECT
+        // ==================================
+
+        socket.on('disconnect', (reason) => {
+            console.log(
+                `Socket disconnected: ${socket.id} | Reason: ${reason}`
+            );
+
+            handleVisitorDisconnect(io, socket);
+        });
+    });
+
+    return io;
+};
+
+export default initializeSocketServer;
