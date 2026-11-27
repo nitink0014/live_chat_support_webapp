@@ -65,6 +65,9 @@ const isAllowedOrigin = (origin, allowedDomains = []) => {
 const getPropertyRoom = (organizationId, propertyId) =>
     `property:${organizationId}:${propertyId}:agents`;
 
+const getAgentRoom = (agentId) =>
+    `agent:${agentId}`;
+
 const getConversationRoom = (conversationId) =>
     `conversation:${conversationId}`;
 
@@ -142,6 +145,7 @@ const authenticateAgent = async (socket) => {
     socket.data.propertyId = property._id.toString();
     socket.data.organizationId = organization._id.toString();
     socket.data.membershipId = membership._id.toString();
+    socket.data.membershipRole = membership.role;
     socket.data.permissions = membership.permissions;
 
     return true;
@@ -241,6 +245,8 @@ const joinConversation = async (socket, conversationId) => {
         throw new Error('Conversation not found.');
     }
 
+    // Visitor can only join their own conversation.
+
     if (socket.data.role === 'visitor') {
         const visitorOwnsConversation =
             conversation.visitor.toString() === socket.data.visitorMongoId &&
@@ -251,10 +257,23 @@ const joinConversation = async (socket, conversationId) => {
         }
     }
 
+    // Agent access restriction.
+
     if (socket.data.role === 'agent') {
         if (!socket.data.permissions?.manageConversations) {
             throw new Error(
                 'You do not have permission to access conversations.'
+            );
+        }
+
+        const isAdmin = socket.data.membershipRole === 'admin';
+
+        const isAssignedAgent =
+            conversation.assignedAgent?.toString() === socket.data.userId;
+
+        if (!isAdmin && !isAssignedAgent) {
+            throw new Error(
+                'This conversation is not assigned to you.'
             );
         }
     }
@@ -277,14 +296,12 @@ const notifyAgentsAboutVisitorMessage = async ({
     try {
         let recipientIds = [];
 
-        // ASSIGNED CONVERSATION:
+        // Assigned conversation:
         // Notify only the assigned agent.
 
         if (conversation.assignedAgent) {
-            const assignedAgentId = String(
-                conversation.assignedAgent._id ||
-                conversation.assignedAgent
-            );
+            const assignedAgentId =
+                conversation.assignedAgent.toString();
 
             const membership = await PropertyMember.findOne({
                 user: assignedAgentId,
@@ -307,7 +324,7 @@ const notifyAgentsAboutVisitorMessage = async ({
             }
         }
 
-        // UNASSIGNED CONVERSATION:
+        // Unassigned conversation:
         // Notify all eligible active agents.
 
         else {
@@ -438,7 +455,7 @@ const handleSendMessage = async (
                 socket.data.widgetId;
         }
 
-        // Agent permission check.
+        // Check agent permissions.
 
         if (socket.data.role === 'agent') {
             if (!socket.data.permissions?.manageConversations) {
@@ -456,6 +473,22 @@ const handleSendMessage = async (
             throw new Error(
                 'Open conversation not found or access denied.'
             );
+        }
+
+        // Agent ownership validation.
+
+        if (socket.data.role === 'agent') {
+            const isAdmin =
+                socket.data.membershipRole === 'admin';
+
+            const isAssignedAgent =
+                conversation.assignedAgent?.toString() === socket.data.userId;
+
+            if (!isAdmin && !isAssignedAgent) {
+                throw new Error(
+                    'You cannot reply to a conversation assigned to another agent.'
+                );
+            }
         }
 
         const senderType = socket.data.role;
@@ -488,57 +521,77 @@ const handleSendMessage = async (
 
         const messageData = message.toObject();
 
-        const conversationRoom =
-            getConversationRoom(conversationId);
-
         const propertyRoom = getPropertyRoom(
             socket.data.organizationId,
             socket.data.propertyId
         );
 
-        await socket.join(conversationRoom);
-
-        // Broadcast normal message.
-
-        io.to(conversationRoom)
-            .to(propertyRoom)
-            .emit('message:new', messageData);
-
-        // Broadcast conversation update.
-
-        io.to(propertyRoom).emit(
-            'conversation:updated',
-            {
-                conversationId: conversation._id.toString(),
-                lastMessage: cleanContent,
-                lastMessageSenderType: senderType,
-                lastMessageAt: conversation.lastMessageAt,
-            }
+        const visitorRoom = getVisitorRoom(
+            socket.data.organizationId,
+            socket.data.propertyId,
+            conversation.visitor.toString()
         );
+
+        const assignedAgentId = conversation.assignedAgent
+            ? conversation.assignedAgent.toString()
+            : null;
+
+        const assignedAgentRoom = assignedAgentId
+            ? getAgentRoom(assignedAgentId)
+            : null;
+
+        const updateData = {
+            conversationId: conversation._id.toString(),
+            lastMessage: cleanContent,
+            lastMessageSenderType: senderType,
+            lastMessageAt: conversation.lastMessageAt,
+        };
+
+        // ==================================
+        // MESSAGE DELIVERY
+        // ==================================
+
+        if (assignedAgentRoom) {
+            // Assigned conversation:
+            // Only visitor and assigned agent receive messages.
+
+            io.to(visitorRoom)
+                .to(assignedAgentRoom)
+                .emit('message:new', messageData);
+
+            io.to(visitorRoom)
+                .to(assignedAgentRoom)
+                .emit('conversation:updated', updateData);
+        } else if (senderType === 'visitor') {
+            // Unassigned conversation:
+            // All agents can see the message so someone
+            // can claim the conversation.
+
+            io.to(visitorRoom).emit(
+                'message:new',
+                messageData
+            );
+
+            io.to(propertyRoom).emit(
+                'message:new',
+                messageData
+            );
+
+            io.to(visitorRoom)
+                .to(propertyRoom)
+                .emit('conversation:updated', updateData);
+        }
 
         // ==================================
         // VISITOR MESSAGE NOTIFICATIONS
         // ==================================
 
         if (senderType === 'visitor') {
-            // Get visitor information.
-
             const visitor = await Visitor.findOne({
                 _id: conversation.visitor,
                 organization: conversation.organization,
                 property: conversation.property,
             }).select('name email');
-
-            // Get assigned agent ID.
-
-            const assignedAgentId = conversation.assignedAgent
-                ? String(
-                    conversation.assignedAgent._id ||
-                    conversation.assignedAgent
-                )
-                : null;
-
-            // Enriched notification payload.
 
             const notificationData = {
                 ...messageData,
@@ -558,14 +611,24 @@ const handleSendMessage = async (
                 assignedAgentId,
             };
 
-            // Send in-app notification event.
+            if (assignedAgentId) {
+                // Notify only the assigned agent.
 
-            io.to(propertyRoom).emit(
-                'notification:visitor-message',
-                notificationData
-            );
+                io.to(getAgentRoom(assignedAgentId)).emit(
+                    'notification:visitor-message',
+                    notificationData
+                );
+            } else {
+                // Notify all agents while the conversation
+                // remains unassigned.
 
-            // Send browser push notification.
+                io.to(propertyRoom).emit(
+                    'notification:visitor-message',
+                    notificationData
+                );
+            }
+
+            // Browser push notification.
 
             void notifyAgentsAboutVisitorMessage({
                 conversation,
@@ -608,25 +671,52 @@ const handleTyping = async (
             return;
         }
 
-        const conversationRoom =
-            getConversationRoom(conversationId);
-
-        if (!socket.rooms.has(conversationRoom)) {
-            return;
-        }
-
         const conversation = await Conversation.findOne({
             _id: conversationId,
             organization: socket.data.organizationId,
             property: socket.data.propertyId,
             status: 'open',
-        }).select('_id');
+        });
 
-        if (!conversation) {
+        if (!conversation) return;
+
+        const visitorRoom = getVisitorRoom(
+            socket.data.organizationId,
+            socket.data.propertyId,
+            conversation.visitor.toString()
+        );
+
+        let targetRoom;
+
+        if (socket.data.role === 'visitor') {
+            const visitorOwnsConversation =
+                conversation.visitor.toString() === socket.data.visitorMongoId &&
+                conversation.widget.toString() === socket.data.widgetId;
+
+            if (!visitorOwnsConversation) return;
+
+            targetRoom = conversation.assignedAgent
+                ? getAgentRoom(conversation.assignedAgent.toString())
+                : getPropertyRoom(
+                    socket.data.organizationId,
+                    socket.data.propertyId
+                );
+
+        } else if (socket.data.role === 'agent') {
+            const isAdmin =
+                socket.data.membershipRole === 'admin';
+
+            const isAssignedAgent =
+                conversation.assignedAgent?.toString() === socket.data.userId;
+
+            if (!isAdmin && !isAssignedAgent) return;
+
+            targetRoom = visitorRoom;
+        } else {
             return;
         }
 
-        socket.to(conversationRoom).emit(
+        socket.to(targetRoom).emit(
             'typing:update',
             {
                 conversationId,
@@ -687,6 +777,8 @@ const setVisitorOnline = async (
         socket.data.organizationId,
         socket.data.propertyId
     );
+
+    // Visitor status is shared with agents.
 
     io.to(propertyRoom).emit(
         'visitor:status',
@@ -835,7 +927,13 @@ const initializeSocketServer = (httpServer) => {
                     socket.data.propertyId
                 );
 
+                // Shared property room for public agent events.
                 await socket.join(propertyRoom);
+
+                // Private room for this individual agent.
+                await socket.join(
+                    getAgentRoom(socket.data.userId)
+                );
             }
 
             // VISITOR CONNECTION.

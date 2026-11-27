@@ -262,10 +262,7 @@ export const getPropertyConversations = async (req, res) => {
             });
         }
 
-        const page = Math.max(
-            1,
-            parseInt(req.query.page, 10) || 1
-        );
+        const page = Math.max(1, parseInt(req.query.page, 10) || 1);
 
         const limit = Math.min(
             100,
@@ -279,7 +276,7 @@ export const getPropertyConversations = async (req, res) => {
             property: req.propertyId,
         };
 
-        // Filter by conversation status
+        // Filter by conversation status.
         if (req.query.status) {
             if (!['open', 'closed'].includes(req.query.status)) {
                 return res.status(400).json({
@@ -291,16 +288,25 @@ export const getPropertyConversations = async (req, res) => {
             filter.status = req.query.status;
         }
 
+        // Agents can see:
+        // 1. Conversations assigned to themselves.
+        // 2. Conversations that are not assigned to anyone.
+        //
+        // Admins can see all conversations in the property.
+        if (req.membership.role === 'agent') {
+            filter.$or = [
+                { assignedAgent: req.user._id },
+                { assignedAgent: null },
+            ];
+        }
+
         const [conversations, total] = await Promise.all([
             Conversation.find(filter)
                 .populate(
                     'visitor',
                     'name email isOnline lastSeen currentPage browserName device'
                 )
-                .populate(
-                    'assignedAgent',
-                    'name email'
-                )
+                .populate('assignedAgent', 'name email')
                 .sort({ lastMessageAt: -1 })
                 .skip(skip)
                 .limit(limit)

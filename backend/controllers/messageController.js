@@ -32,7 +32,7 @@ const isAllowedOrigin = (origin, allowedDomains = []) => {
 
 // Validate public widget access
 const getActiveWidgetContext = async (req) => {
-  const publicKey = req.body?.publicKey || req.query?.publicKey;
+    const publicKey = req.body?.publicKey || req.query?.publicKey;
 
     if (!publicKey || typeof publicKey !== 'string') {
         return { error: 'Widget public key is required.' };
@@ -85,11 +85,24 @@ const getActiveWidgetContext = async (req) => {
     return { widget, property };
 };
 
+// Check whether an agent can access a conversation
+const canAccessConversation = (req, conversation) => {
+    // Admin can access every conversation in their property
+    if (req.membership?.role === 'admin') {
+        return true;
+    }
+
+    // Regular agents can access only conversations assigned to them
+    return (
+        conversation.assignedAgent &&
+        conversation.assignedAgent.toString() === req.user._id.toString()
+    );
+};
+
 // 1. Visitor sends a message
 export const sendVisitorMessage = async (req, res) => {
     try {
         const {
-            publicKey,
             visitorId,
             conversationId,
             content,
@@ -202,7 +215,7 @@ export const sendVisitorMessage = async (req, res) => {
 // 2. Agent retrieves conversation messages
 export const getConversationMessages = async (req, res) => {
     try {
-        if (!req.membership.permissions.manageConversations) {
+        if (!req.membership?.permissions?.manageConversations) {
             return res.status(403).json({
                 success: false,
                 message: 'You do not have permission to view conversations.',
@@ -231,12 +244,22 @@ export const getConversationMessages = async (req, res) => {
             });
         }
 
+        // Prevent agents from viewing another agent's messages
+        if (!canAccessConversation(req, conversation)) {
+            return res.status(403).json({
+                success: false,
+                message: 'This conversation is assigned to another agent or is not assigned yet.',
+            });
+        }
+
         const messages = await Message.find({
             organization: req.organizationId,
             property: req.propertyId,
             conversation: conversation._id,
+            isDeleted: false,
         })
-            .sort({ createdAt: 1 });
+            .sort({ createdAt: 1 })
+            .lean();
 
         return res.status(200).json({
             success: true,
@@ -252,7 +275,6 @@ export const getConversationMessages = async (req, res) => {
         });
     }
 };
-
 
 // 3. Visitor retrieves their own conversation messages
 export const getVisitorConversationMessages = async (req, res) => {
@@ -331,7 +353,6 @@ export const getVisitorConversationMessages = async (req, res) => {
             count: messages.length,
             messages,
         });
-
     } catch (error) {
         console.error(
             'Get visitor conversation messages error:',
@@ -345,10 +366,10 @@ export const getVisitorConversationMessages = async (req, res) => {
     }
 };
 
-
+// 4. Agent sends a message
 export const sendAgentMessage = async (req, res) => {
     try {
-        if (!req.membership.permissions.manageConversations) {
+        if (!req.membership?.permissions?.manageConversations) {
             return res.status(403).json({
                 success: false,
                 message: 'You do not have permission to send messages.',
@@ -387,6 +408,14 @@ export const sendAgentMessage = async (req, res) => {
             return res.status(404).json({
                 success: false,
                 message: 'Open conversation not found.',
+            });
+        }
+
+        // Prevent agents from replying to another agent's conversation
+        if (!canAccessConversation(req, conversation)) {
+            return res.status(403).json({
+                success: false,
+                message: 'You cannot reply to this conversation. Claim it first or wait until it is assigned to you.',
             });
         }
 
