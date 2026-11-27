@@ -104,6 +104,45 @@ const PropertiesPage = () => {
     ).length;
 
     // -----------------------------------------
+    // WIDGET PRODUCTION CONFIGURATION
+    // -----------------------------------------
+
+    const getLoaderUrl = () => {
+        return (
+            import.meta.env.VITE_WIDGET_LOADER_URL ||
+            'https://live-chat-support-webapp.vercel.app/widget-loader.js'
+        ).replace(/\/+$/, '');
+    };
+
+    const getApiUrl = () => {
+        return (
+            import.meta.env.VITE_API_URL ||
+            'https://live-chat-support-webapp.onrender.com/api'
+        ).replace(/\/+$/, '');
+    };
+
+    const getSocketUrl = () => {
+        return (
+            import.meta.env.VITE_SOCKET_URL ||
+            'https://live-chat-support-webapp.onrender.com'
+        ).replace(/\/+$/, '');
+    };
+
+    const buildInstallationScript = (publicKey) => {
+        const loaderUrl = getLoaderUrl();
+        const apiUrl = getApiUrl();
+        const socketUrl = getSocketUrl();
+
+        return `<script
+    src="${loaderUrl}"
+    data-widget-key="${publicKey}"
+    data-api-url="${apiUrl}"
+    data-socket-url="${socketUrl}"
+    async
+></script>`;
+    };
+
+    // -----------------------------------------
     // DOMAIN MANAGEMENT
     // -----------------------------------------
 
@@ -157,7 +196,7 @@ const PropertiesPage = () => {
             throw new Error('Please enter a valid domain.');
         }
 
-        // Preserve port numbers for local development
+        // Preserve port numbers for local development.
         return parsedUrl.host.toLowerCase();
     };
 
@@ -234,23 +273,6 @@ const PropertiesPage = () => {
     // WIDGET INSTALLATION SCRIPT
     // -----------------------------------------
 
-    const getLoaderUrl = () => {
-        return (
-            import.meta.env.VITE_WIDGET_LOADER_URL ||
-            `${window.location.origin}/widget-loader.js`
-        );
-    };
-
-    const buildInstallationScript = (publicKey) => {
-        const loaderUrl = getLoaderUrl();
-
-        return `<script
-    src="${loaderUrl}"
-    data-widget-key="${publicKey}"
-    async
-></script>`;
-    };
-
     const openInstallationScript = async (
         property,
         allowCreate = true
@@ -265,7 +287,7 @@ const PropertiesPage = () => {
 
             let widgetData;
 
-            // First check whether a widget already exists
+            // First check whether a widget already exists.
             try {
                 widgetData = await getWidget(property.propertyId);
             } catch (error) {
@@ -273,7 +295,7 @@ const PropertiesPage = () => {
                     throw error;
                 }
 
-                // No widget exists, so create one
+                // No widget exists, so create one.
                 const created = await createWidget(
                     property.propertyId,
                     `${property.propertyName} Chat Widget`
@@ -292,6 +314,7 @@ const PropertiesPage = () => {
                 );
             }
 
+            // Generate production installation script.
             const script = buildInstallationScript(publicKey);
 
             setInstallationScript(script);
@@ -311,6 +334,7 @@ const PropertiesPage = () => {
     const handleCopyScript = async () => {
         try {
             await navigator.clipboard.writeText(installationScript);
+
             setScriptCopied(true);
 
             setTimeout(() => {
@@ -350,14 +374,13 @@ const PropertiesPage = () => {
             setSavingProperty(true);
             setPropertyError('');
 
-            // Step 1: Create property
+            // Step 1: Create property.
             const response = await createProperty(
                 organizationId,
                 newProperty
             );
 
-            const createdProperty =
-                response?.property;
+            const createdProperty = response?.property;
 
             const propertyId =
                 createdProperty?.propertyId ||
@@ -369,10 +392,10 @@ const PropertiesPage = () => {
                 );
             }
 
-            // Step 2: Refresh property list
+            // Step 2: Refresh property list.
             await refreshProperties();
 
-            // Step 3: Close property form
+            // Step 3: Close property form.
             setAddModalOpen(false);
 
             setNewProperty({
@@ -381,15 +404,16 @@ const PropertiesPage = () => {
                 timezone: 'UTC',
             });
 
-            // Step 4: Prepare property data for script modal
+            // Step 4: Prepare property data for script modal.
             const propertyForScript = {
                 propertyId,
-                propertyName: createdProperty.propertyName ||
+                propertyName:
+                    createdProperty.propertyName ||
                     createdProperty.name ||
                     newProperty.name,
             };
 
-            // Step 5: Automatically create widget and show script
+            // Step 5: Automatically create widget and show script.
             await openInstallationScript(propertyForScript, true);
 
         } catch (error) {
