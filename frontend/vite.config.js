@@ -20,13 +20,11 @@ export default defineConfig(({ mode }) => {
             'process.env.NODE_ENV': JSON.stringify('production'),
         },
 
-        // Widget build writes widget.js directly into public.
-        // Vite can then serve it during normal development.
         publicDir: isWidgetBuild ? false : 'public',
 
         build: isWidgetBuild
             ? {
-                outDir: resolve(__dirname, 'public'),
+                outDir: resolve(__dirname, 'dist'),
                 emptyOutDir: false,
                 cssCodeSplit: false,
 
