@@ -14,6 +14,12 @@ import Message from '../models/Message.js';
 import { sendPushNotification } from '../services/pushNotificationService.js';
 
 // ==========================================
+// SOCKET SERVER INSTANCE
+// ==========================================
+
+let ioInstance = null;
+
+// ==========================================
 // COOKIE HELPER
 // ==========================================
 
@@ -79,6 +85,29 @@ const getVisitorRoom = (
     `visitor:${organizationId}:${propertyId}:${visitorMongoId}`;
 
 // ==========================================
+// DISCONNECT ALL SOCKETS OF AN AGENT
+// ==========================================
+
+export const disconnectAgentSockets = (userId) => {
+    if (!ioInstance || !userId) {
+        console.warn(
+            'Socket server is not initialized or user ID is missing.'
+        );
+
+        return;
+    }
+
+    const agentRoom = getAgentRoom(userId.toString());
+
+    // Disconnect every socket belonging to this agent.
+    ioInstance.in(agentRoom).disconnectSockets(true);
+
+    console.log(
+        `All Socket.IO connections disconnected for agent: ${userId}`
+    );
+};
+
+// ==========================================
 // AUTHENTICATE AGENT
 // ==========================================
 
@@ -92,6 +121,10 @@ const authenticateAgent = async (socket) => {
 
     if (!token) {
         throw new Error('Authentication required.');
+    }
+
+    if (!process.env.JWT_SECRET) {
+        throw new Error('JWT_SECRET is missing.');
     }
 
     const decoded = jwt.verify(
@@ -552,9 +585,6 @@ const handleSendMessage = async (
         // ==================================
 
         if (assignedAgentRoom) {
-            // Assigned conversation:
-            // Only visitor and assigned agent receive messages.
-
             io.to(visitorRoom)
                 .to(assignedAgentRoom)
                 .emit('message:new', messageData);
@@ -562,11 +592,8 @@ const handleSendMessage = async (
             io.to(visitorRoom)
                 .to(assignedAgentRoom)
                 .emit('conversation:updated', updateData);
-        } else if (senderType === 'visitor') {
-            // Unassigned conversation:
-            // All agents can see the message so someone
-            // can claim the conversation.
 
+        } else if (senderType === 'visitor') {
             io.to(visitorRoom).emit(
                 'message:new',
                 messageData
@@ -612,23 +639,16 @@ const handleSendMessage = async (
             };
 
             if (assignedAgentId) {
-                // Notify only the assigned agent.
-
                 io.to(getAgentRoom(assignedAgentId)).emit(
                     'notification:visitor-message',
                     notificationData
                 );
             } else {
-                // Notify all agents while the conversation
-                // remains unassigned.
-
                 io.to(propertyRoom).emit(
                     'notification:visitor-message',
                     notificationData
                 );
             }
-
-            // Browser push notification.
 
             void notifyAgentsAboutVisitorMessage({
                 conversation,
@@ -778,8 +798,6 @@ const setVisitorOnline = async (
         socket.data.propertyId
     );
 
-    // Visitor status is shared with agents.
-
     io.to(propertyRoom).emit(
         'visitor:status',
         {
@@ -873,6 +891,9 @@ const initializeSocketServer = (httpServer) => {
         },
     });
 
+    // Store Socket.IO instance for global disconnection.
+    ioInstance = io;
+
     // ======================================
     // SOCKET AUTHENTICATION
     // ======================================
@@ -927,10 +948,10 @@ const initializeSocketServer = (httpServer) => {
                     socket.data.propertyId
                 );
 
-                // Shared property room for public agent events.
+                // Shared property room.
                 await socket.join(propertyRoom);
 
-                // Private room for this individual agent.
+                // Private room for this agent.
                 await socket.join(
                     getAgentRoom(socket.data.userId)
                 );

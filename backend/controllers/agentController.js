@@ -5,7 +5,7 @@ import bcrypt from 'bcryptjs';
 import User from '../models/User.js';
 import Property from '../models/Property.js';
 import PropertyMember from '../models/PropertyMember.js';
-
+import { disconnectAgentSockets } from '../sockets/socketServer.js';
 // ==========================================
 // GET ALL MEMBERS OF SELECTED PROPERTY
 // ==========================================
@@ -313,10 +313,16 @@ export const updateMemberRole = async (req, res) => {
 // ==========================================
 // ACTIVATE OR DEACTIVATE MEMBER
 // ==========================================
+// ==========================================
+// GLOBALLY ACTIVATE OR DEACTIVATE MEMBER
+// ==========================================
 
 export const updateMemberStatus = async (req, res) => {
+    let session;
+    let affectedUserId = null;
+
     try {
-        if (req.membership.permissions?.manageAgents !== true) {
+        if (req.membership?.permissions?.manageAgents !== true) {
             return res.status(403).json({
                 success: false,
                 message: 'You do not have permission to manage agents.',
@@ -324,7 +330,7 @@ export const updateMemberStatus = async (req, res) => {
         }
 
         const { membershipId } = req.params;
-        const { status } = req.body;
+        const { status } = req.body || {};
 
         if (!mongoose.Types.ObjectId.isValid(membershipId)) {
             return res.status(400).json({
@@ -340,69 +346,179 @@ export const updateMemberStatus = async (req, res) => {
             });
         }
 
-        const targetMember = await PropertyMember.findOne({
-            _id: membershipId,
-            organization: req.organizationId,
-            property: req.propertyId,
-        });
+        session = await mongoose.startSession();
 
-        if (!targetMember) {
-            return res.status(404).json({
-                success: false,
-                message: 'Property member not found.',
-            });
-        }
+        let responseData;
 
-        if (targetMember.user.toString() === req.user._id.toString()) {
-            return res.status(400).json({
-                success: false,
-                message: 'You cannot change your own membership status.',
-            });
-        }
-
-        if (
-            targetMember.role === 'admin' &&
-            targetMember.status === 'active' &&
-            status === 'inactive'
-        ) {
-            const adminCount = await PropertyMember.countDocuments({
+        await session.withTransaction(async () => {
+            const targetMember = await PropertyMember.findOne({
+                _id: membershipId,
                 organization: req.organizationId,
                 property: req.propertyId,
-                role: 'admin',
-                status: 'active',
-            });
+            }).session(session);
 
-            if (adminCount <= 1) {
-                return res.status(400).json({
-                    success: false,
-                    message: 'Cannot deactivate the last active admin.',
-                });
+            if (!targetMember) {
+                const error = new Error('Property member not found.');
+                error.statusCode = 404;
+                throw error;
             }
+
+            if (
+                targetMember.user.toString() ===
+                req.user._id.toString()
+            ) {
+                const error = new Error(
+                    'You cannot change your own account status.'
+                );
+                error.statusCode = 400;
+                throw error;
+            }
+
+            const targetUser = await User.findById(
+                targetMember.user
+            ).session(session);
+
+            if (!targetUser) {
+                const error = new Error('User account not found.');
+                error.statusCode = 404;
+                throw error;
+            }
+
+            affectedUserId = targetUser._id.toString();
+
+            // A deleted account cannot be reactivated.
+            if (
+                status === 'active' &&
+                targetUser.status === 'deleted'
+            ) {
+                const error = new Error(
+                    'This account has been deleted and cannot be reactivated.'
+                );
+                error.statusCode = 400;
+                throw error;
+            }
+
+            // Protect all properties where this user is an admin.
+            if (
+                status === 'inactive' &&
+                targetUser.status === 'active'
+            ) {
+                const adminMemberships = await PropertyMember.find({
+                    user: targetUser._id,
+                    role: 'admin',
+                    status: 'active',
+                }).session(session);
+
+                for (const adminMembership of adminMemberships) {
+                    const otherActiveAdmins =
+                        await PropertyMember.countDocuments({
+                            organization: adminMembership.organization,
+                            property: adminMembership.property,
+                            role: 'admin',
+                            status: 'active',
+                            user: { $ne: targetUser._id },
+                        }).session(session);
+
+                    if (otherActiveAdmins < 1) {
+                        const error = new Error(
+                            'This user is the last active admin of a property. Assign another admin before deactivating this account.'
+                        );
+
+                        error.statusCode = 400;
+                        throw error;
+                    }
+                }
+            }
+
+            if (status === 'inactive') {
+                // Suspend the global user account.
+                await User.updateOne(
+                    { _id: targetUser._id },
+                    {
+                        $set: {
+                            status: 'suspended',
+                        },
+                    },
+                    { session }
+                );
+
+                // Deactivate every membership across all properties
+                // and organizations.
+                await PropertyMember.updateMany(
+                    { user: targetUser._id },
+                    {
+                        $set: {
+                            status: 'inactive',
+                        },
+                    },
+                    { session }
+                );
+
+                responseData = {
+                    success: true,
+                    message:
+                        'Account deactivated globally. Access to all properties has been blocked.',
+                    accountStatus: 'suspended',
+                    membershipStatus: 'inactive',
+                };
+            } else {
+                // Reactivate the global account.
+                await User.updateOne(
+                    { _id: targetUser._id },
+                    {
+                        $set: {
+                            status: 'active',
+                        },
+                    },
+                    { session }
+                );
+
+                // Reactivate ONLY the selected membership.
+                await PropertyMember.updateOne(
+                    { _id: targetMember._id },
+                    {
+                        $set: {
+                            status: 'active',
+                        },
+                    },
+                    { session }
+                );
+
+                responseData = {
+                    success: true,
+                    message:
+                        'Account reactivated. Access is restored only for the selected property.',
+                    accountStatus: 'active',
+                    membershipStatus: 'active',
+                };
+            }
+        });
+
+        // Disconnect all active sockets after the database transaction
+        // successfully commits.
+        if (status === 'inactive' && affectedUserId) {
+            disconnectAgentSockets(affectedUserId);
         }
 
-        targetMember.status = status;
-        await targetMember.save();
+        return res.status(200).json(responseData);
 
-        return res.status(200).json({
-            success: true,
-            message: `Member ${status === 'active' ? 'reactivated' : 'deactivated'} successfully.`,
-            membership: {
-                membershipId: targetMember._id,
-                role: targetMember.role,
-                status: targetMember.status,
-            },
-        });
     } catch (error) {
         console.error('Update member status error:', error);
 
-        return res.status(500).json({
+        return res.status(error.statusCode || 500).json({
             success: false,
-            message: 'Failed to update member status.',
+            message:
+                error.statusCode
+                    ? error.message
+                    : 'Failed to update member status.',
         });
+
+    } finally {
+        if (session) {
+            await session.endSession();
+        }
     }
 };
-
-
 // ==========================================
 // GET AGENT PROPERTY ASSIGNMENTS
 // ==========================================

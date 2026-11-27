@@ -8,7 +8,6 @@ import {
     ShieldCheck,
     Headset,
     RefreshCw,
-    Users,
     X,
     Check,
     Building2,
@@ -19,10 +18,15 @@ import {
     EyeOff,
     UserPlus,
     KeyRound,
+    Power,
 } from 'lucide-react';
 
 import { useProperty } from '../../context/PropertyContext';
 import api from '../../services/api';
+
+// ==========================================
+// HELPERS
+// ==========================================
 
 const getInitials = (name) => {
     if (!name) return 'U';
@@ -45,6 +49,10 @@ const formatDate = (date) => {
     return formattedDate.toLocaleDateString();
 };
 
+// ==========================================
+// AGENTS PAGE
+// ==========================================
+
 const AgentsPage = () => {
     const {
         selectedPropertyId,
@@ -63,6 +71,9 @@ const AgentsPage = () => {
     const [successMessage, setSuccessMessage] = useState('');
 
     const canManageAgents = permissions?.manageAgents === true;
+
+    // Agent status update
+    const [updatingMembershipId, setUpdatingMembershipId] = useState(null);
 
     // Create agent modal
     const [showCreateModal, setShowCreateModal] = useState(false);
@@ -89,6 +100,10 @@ const AgentsPage = () => {
     const [loadingAgentProperties, setLoadingAgentProperties] = useState(false);
     const [assignmentError, setAssignmentError] = useState('');
 
+    // ==========================================
+    // ACTIVE PROPERTIES
+    // ==========================================
+
     const activeProperties = useMemo(() => {
         return (properties || []).filter(
             (property) => property.propertyStatus === 'active'
@@ -103,6 +118,7 @@ const AgentsPage = () => {
         if (!selectedPropertyId) {
             setAgents([]);
             setLoading(false);
+            setRefreshing(false);
             return;
         }
 
@@ -155,6 +171,82 @@ const AgentsPage = () => {
     ]);
 
     // ==========================================
+    // ACTIVATE / DEACTIVATE AGENT
+    // ==========================================
+
+    const handleToggleAgentStatus = async (agent) => {
+        if (!canManageAgents) return;
+
+        if (!selectedPropertyId) {
+            setError('Please select a property first.');
+            return;
+        }
+
+        if (!agent.membershipId) {
+            setError('Membership ID is missing. Unable to update agent status.');
+            return;
+        }
+
+        // Only agents can be activated or deactivated here.
+        if (agent.role !== 'agent') return;
+
+        // Prevent simultaneous status updates.
+        if (updatingMembershipId) return;
+
+        const isCurrentlyActive =
+            agent.membershipStatus === 'active';
+
+        const newStatus = isCurrentlyActive
+            ? 'inactive'
+            : 'active';
+
+        const action = isCurrentlyActive
+            ? 'deactivate'
+            : 'activate';
+
+        const confirmed = window.confirm(
+            `Are you sure you want to ${action} ${agent.name}?`
+        );
+
+        if (!confirmed) return;
+
+        try {
+            setUpdatingMembershipId(agent.membershipId);
+            setError('');
+            setSuccessMessage('');
+
+            const response = await api.patch(
+                `/agents/${agent.membershipId}/status`,
+                {
+                    status: newStatus,
+                },
+                {
+                    headers: {
+                        'x-property-id': selectedPropertyId,
+                    },
+                }
+            );
+
+            setSuccessMessage(
+                response.data?.message ||
+                `Agent ${action}d successfully.`
+            );
+
+            // Refresh members after successful update.
+            await fetchAgents(true);
+        } catch (err) {
+            console.error('Update agent status error:', err);
+
+            setError(
+                err.response?.data?.message ||
+                `Unable to ${action} agent.`
+            );
+        } finally {
+            setUpdatingMembershipId(null);
+        }
+    };
+
+    // ==========================================
     // CREATE AGENT
     // ==========================================
 
@@ -162,7 +254,9 @@ const AgentsPage = () => {
         e.preventDefault();
 
         if (!canManageAgents) {
-            setCreateError('You do not have permission to create agents.');
+            setCreateError(
+                'You do not have permission to create agents.'
+            );
             return;
         }
 
@@ -175,7 +269,6 @@ const AgentsPage = () => {
             name: agentForm.name.trim(),
             email: agentForm.email.trim().toLowerCase(),
             password: agentForm.password,
-            propertyId: selectedPropertyId,
         };
 
         if (!payload.name || !payload.email || !payload.password) {
@@ -184,7 +277,9 @@ const AgentsPage = () => {
         }
 
         if (payload.password.length < 8) {
-            setCreateError('Password must contain at least 8 characters.');
+            setCreateError(
+                'Password must contain at least 8 characters.'
+            );
             return;
         }
 
@@ -219,7 +314,8 @@ const AgentsPage = () => {
             setShowPassword(false);
 
             setSuccessMessage(
-                response.data?.message || 'Agent created successfully.'
+                response.data?.message ||
+                'Agent created successfully.'
             );
 
             await fetchAgents(true);
@@ -354,9 +450,14 @@ const AgentsPage = () => {
                 }
             );
 
-            const assignedCount = response.data?.assigned?.length || 0;
-            const existingCount = response.data?.alreadyAssigned?.length || 0;
-            const deactivatedCount = response.data?.deactivated?.length || 0;
+            const assignedCount =
+                response.data?.assigned?.length || 0;
+
+            const existingCount =
+                response.data?.alreadyAssigned?.length || 0;
+
+            const deactivatedCount =
+                response.data?.deactivated?.length || 0;
 
             setSuccessMessage(
                 `Assignments updated. ${assignedCount} assigned/reactivated, ${existingCount} unchanged, ${deactivatedCount} access removed.`
@@ -417,12 +518,19 @@ const AgentsPage = () => {
         switch (status) {
             case 'active':
                 return 'text-emerald-600';
+
             case 'suspended':
+            case 'inactive':
                 return 'text-red-600';
+
             default:
                 return 'text-amber-600';
         }
     };
+
+    // ==========================================
+    // LOADING STATE
+    // ==========================================
 
     if (propertiesLoading || loading) {
         return (
@@ -432,6 +540,7 @@ const AgentsPage = () => {
                         size={25}
                         className="mx-auto animate-spin text-indigo-600"
                     />
+
                     <p className="mt-3 text-sm text-slate-500">
                         Loading team members...
                     </p>
@@ -439,6 +548,10 @@ const AgentsPage = () => {
             </div>
         );
     }
+
+    // ==========================================
+    // MAIN UI
+    // ==========================================
 
     return (
         <div className="mx-auto max-w-7xl space-y-6">
@@ -485,9 +598,12 @@ const AgentsPage = () => {
 
             {error && (
                 <div className="rounded-lg border border-red-200 bg-red-50 p-4">
-                    <p className="text-sm text-red-700">{error}</p>
+                    <p className="text-sm text-red-700">
+                        {error}
+                    </p>
 
                     <button
+                        type="button"
                         onClick={() => fetchAgents()}
                         className="mt-2 text-sm font-semibold text-red-700 underline"
                     >
@@ -499,6 +615,7 @@ const AgentsPage = () => {
             {/* STATISTICS */}
 
             <div className="grid gap-4 sm:grid-cols-3">
+
                 <div className="rounded-xl border border-slate-200 bg-white p-5">
                     <div className="flex h-10 w-10 items-center justify-center rounded-lg bg-indigo-50 text-indigo-600">
                         <Headset size={20} />
@@ -544,11 +661,13 @@ const AgentsPage = () => {
                         {activeAgents} active agents
                     </p>
                 </div>
+
             </div>
 
             {/* MEMBERS TABLE */}
 
             <div className="overflow-hidden rounded-xl border border-slate-200 bg-white">
+
                 <div className="flex flex-col justify-between gap-4 border-b border-slate-100 p-5 sm:flex-row sm:items-center">
                     <div>
                         <h2 className="font-semibold text-slate-900">
@@ -561,6 +680,7 @@ const AgentsPage = () => {
                     </div>
 
                     <div className="flex flex-wrap items-center gap-3">
+
                         <div className="flex items-center gap-2 rounded-lg border border-slate-200 px-3 py-2">
                             <Search size={16} className="text-slate-400" />
 
@@ -573,8 +693,9 @@ const AgentsPage = () => {
                         </div>
 
                         <button
+                            type="button"
                             onClick={() => fetchAgents(true)}
-                            disabled={refreshing}
+                            disabled={refreshing || Boolean(updatingMembershipId)}
                             className="rounded-lg border border-slate-200 p-2 text-slate-600 hover:bg-slate-50 disabled:opacity-50"
                             title="Refresh members"
                         >
@@ -583,11 +704,14 @@ const AgentsPage = () => {
                                 className={refreshing ? 'animate-spin' : ''}
                             />
                         </button>
+
                     </div>
                 </div>
 
                 <div className="overflow-x-auto">
-                    <table className="w-full min-w-[850px] text-left">
+
+                    <table className="w-full min-w-[1050px] text-left">
+
                         <thead className="bg-slate-50 text-xs text-slate-500">
                             <tr>
                                 <th className="px-5 py-3 font-medium">Member</th>
@@ -600,6 +724,7 @@ const AgentsPage = () => {
                         </thead>
 
                         <tbody className="divide-y divide-slate-100">
+
                             {error ? (
                                 <tr>
                                     <td colSpan="6" className="p-10 text-center text-sm text-slate-500">
@@ -613,83 +738,151 @@ const AgentsPage = () => {
                                     </td>
                                 </tr>
                             ) : (
-                                filteredAgents.map((agent) => (
-                                    <tr
-                                        key={agent.membershipId}
-                                        className="hover:bg-slate-50"
-                                    >
-                                        <td className="px-5 py-4">
-                                            <div className="flex items-center gap-3">
-                                                <div className="flex h-10 w-10 items-center justify-center rounded-full bg-indigo-100 text-sm font-semibold text-indigo-700">
-                                                    {getInitials(agent.name)}
+                                filteredAgents.map((agent) => {
+                                    const isUpdating =
+                                        updatingMembershipId === agent.membershipId;
+
+                                    const isActive =
+                                        agent.membershipStatus === 'active';
+
+                                    return (
+                                        <tr
+                                            key={agent.membershipId}
+                                            className="hover:bg-slate-50"
+                                        >
+
+                                            {/* MEMBER */}
+
+                                            <td className="px-5 py-4">
+                                                <div className="flex items-center gap-3">
+
+                                                    <div className="flex h-10 w-10 items-center justify-center rounded-full bg-indigo-100 text-sm font-semibold text-indigo-700">
+                                                        {getInitials(agent.name)}
+                                                    </div>
+
+                                                    <div>
+                                                        <p className="text-sm font-semibold text-slate-800">
+                                                            {agent.name}
+                                                        </p>
+
+                                                        <p className="mt-1 flex items-center gap-1 text-xs text-slate-400">
+                                                            <Mail size={12} />
+                                                            {agent.email}
+                                                        </p>
+                                                    </div>
+
                                                 </div>
+                                            </td>
 
-                                                <div>
-                                                    <p className="text-sm font-semibold text-slate-800">
-                                                        {agent.name}
-                                                    </p>
+                                            {/* ROLE */}
 
-                                                    <p className="mt-1 flex items-center gap-1 text-xs text-slate-400">
-                                                        <Mail size={12} />
-                                                        {agent.email}
-                                                    </p>
-                                                </div>
-                                            </div>
-                                        </td>
-
-                                        <td className="px-5 py-4">
-                                            <span className="rounded-full bg-indigo-50 px-2.5 py-1 text-xs font-medium capitalize text-indigo-700">
-                                                {agent.role}
-                                            </span>
-                                        </td>
-
-                                        <td className="px-5 py-4">
-                                            <span className={`inline-flex items-center gap-1.5 text-xs font-medium capitalize ${getStatusStyle(agent.membershipStatus)}`}>
-                                                <Circle size={7} fill="currentColor" />
-                                                {agent.membershipStatus}
-                                            </span>
-                                        </td>
-
-                                        <td className="px-5 py-4 text-sm text-slate-500">
-                                            Property member
-                                        </td>
-
-                                        <td className="px-5 py-4 text-xs text-slate-500">
-                                            {formatDate(agent.joinedAt)}
-                                        </td>
-
-                                        <td className="px-5 py-4">
-                                            {canManageAgents && agent.role === 'agent' && (
-                                                <button
-                                                    type="button"
-                                                    onClick={() => openAssignmentModal(agent)}
-                                                    className="inline-flex items-center gap-2 whitespace-nowrap rounded-lg border border-indigo-200 px-3 py-2 text-xs font-semibold text-indigo-600 transition hover:bg-indigo-50"
-                                                >
-                                                    <Settings2 size={14} />
-                                                    Assign Properties
-                                                </button>
-                                            )}
-
-                                            {agent.role === 'admin' && (
-                                                <span className="text-xs text-slate-400">
-                                                    Administrator
+                                            <td className="px-5 py-4">
+                                                <span className="rounded-full bg-indigo-50 px-2.5 py-1 text-xs font-medium capitalize text-indigo-700">
+                                                    {agent.role}
                                                 </span>
-                                            )}
-                                        </td>
-                                    </tr>
-                                ))
+                                            </td>
+
+                                            {/* STATUS */}
+
+                                            <td className="px-5 py-4">
+                                                <span
+                                                    className={`inline-flex items-center gap-1.5 text-xs font-medium capitalize ${getStatusStyle(agent.membershipStatus)}`}
+                                                >
+                                                    <Circle size={7} fill="currentColor" />
+                                                    {agent.membershipStatus}
+                                                </span>
+                                            </td>
+
+                                            {/* ACCESS */}
+
+                                            <td className="px-5 py-4 text-sm text-slate-500">
+                                                Property member
+                                            </td>
+
+                                            {/* JOINED */}
+
+                                            <td className="px-5 py-4 text-xs text-slate-500">
+                                                {formatDate(agent.joinedAt)}
+                                            </td>
+
+                                            {/* ACTIONS */}
+
+                                            <td className="px-5 py-4">
+
+                                                {canManageAgents && agent.role === 'agent' ? (
+                                                    <div className="flex items-center gap-2">
+
+                                                        {/* ASSIGN PROPERTIES */}
+
+                                                        <button
+                                                            type="button"
+                                                            onClick={() => openAssignmentModal(agent)}
+                                                            disabled={Boolean(updatingMembershipId)}
+                                                            className="inline-flex items-center gap-2 whitespace-nowrap rounded-lg border border-indigo-200 px-3 py-2 text-xs font-semibold text-indigo-600 transition hover:bg-indigo-50 disabled:cursor-not-allowed disabled:opacity-50"
+                                                        >
+                                                            <Settings2 size={14} />
+                                                            Assign Properties
+                                                        </button>
+
+                                                        {/* ACTIVATE / DEACTIVATE */}
+
+                                                        <button
+                                                            type="button"
+                                                            onClick={() => handleToggleAgentStatus(agent)}
+                                                            disabled={Boolean(updatingMembershipId)}
+                                                            className={`inline-flex items-center gap-2 whitespace-nowrap rounded-lg border px-3 py-2 text-xs font-semibold transition disabled:cursor-not-allowed disabled:opacity-50 ${
+                                                                isActive
+                                                                    ? 'border-red-200 text-red-600 hover:bg-red-50'
+                                                                    : 'border-emerald-200 text-emerald-600 hover:bg-emerald-50'
+                                                            }`}
+                                                        >
+                                                            {isUpdating ? (
+                                                                <RefreshCw
+                                                                    size={14}
+                                                                    className="animate-spin"
+                                                                />
+                                                            ) : (
+                                                                <Power size={14} />
+                                                            )}
+
+                                                            {isUpdating
+                                                                ? 'Updating...'
+                                                                : isActive
+                                                                    ? 'Deactivate'
+                                                                    : 'Activate'}
+                                                        </button>
+
+                                                    </div>
+                                                ) : agent.role === 'admin' ? (
+                                                    <span className="text-xs text-slate-400">
+                                                        Administrator
+                                                    </span>
+                                                ) : null}
+
+                                            </td>
+
+                                        </tr>
+                                    );
+                                })
                             )}
+
                         </tbody>
+
                     </table>
+
                 </div>
+
             </div>
 
             {/* CREATE AGENT MODAL */}
 
             {canManageAgents && showCreateModal && (
                 <div className="fixed inset-0 z-50 flex items-center justify-center overflow-y-auto bg-black/40 p-4">
+
                     <div className="my-8 w-full max-w-md overflow-hidden rounded-2xl bg-white shadow-xl">
+
                         <div className="flex items-center justify-between border-b border-slate-100 p-5">
+
                             <div>
                                 <h2 className="text-lg font-bold text-slate-900">
                                     Create Agent Account
@@ -708,9 +901,13 @@ const AgentsPage = () => {
                             >
                                 <X size={19} />
                             </button>
+
                         </div>
 
                         <form onSubmit={handleCreateAgent} className="space-y-5 p-5">
+
+                            {/* NAME */}
+
                             <div>
                                 <label className="mb-2 block text-sm font-medium text-slate-700">
                                     Agent Name
@@ -722,14 +919,18 @@ const AgentsPage = () => {
                                     minLength={2}
                                     maxLength={80}
                                     value={agentForm.name}
-                                    onChange={(e) => setAgentForm((prev) => ({
-                                        ...prev,
-                                        name: e.target.value,
-                                    }))}
+                                    onChange={(e) =>
+                                        setAgentForm((prev) => ({
+                                            ...prev,
+                                            name: e.target.value,
+                                        }))
+                                    }
                                     placeholder="Enter agent name"
                                     className="w-full rounded-lg border border-slate-200 px-3 py-2.5 text-sm outline-none focus:border-indigo-500 focus:ring-2 focus:ring-indigo-100"
                                 />
                             </div>
+
+                            {/* EMAIL */}
 
                             <div>
                                 <label className="mb-2 block text-sm font-medium text-slate-700">
@@ -740,14 +941,18 @@ const AgentsPage = () => {
                                     type="email"
                                     required
                                     value={agentForm.email}
-                                    onChange={(e) => setAgentForm((prev) => ({
-                                        ...prev,
-                                        email: e.target.value,
-                                    }))}
+                                    onChange={(e) =>
+                                        setAgentForm((prev) => ({
+                                            ...prev,
+                                            email: e.target.value,
+                                        }))
+                                    }
                                     placeholder="agent@example.com"
                                     className="w-full rounded-lg border border-slate-200 px-3 py-2.5 text-sm outline-none focus:border-indigo-500 focus:ring-2 focus:ring-indigo-100"
                                 />
                             </div>
+
+                            {/* PASSWORD */}
 
                             <div>
                                 <label className="mb-2 block text-sm font-medium text-slate-700">
@@ -766,10 +971,12 @@ const AgentsPage = () => {
                                         minLength={8}
                                         maxLength={128}
                                         value={agentForm.password}
-                                        onChange={(e) => setAgentForm((prev) => ({
-                                            ...prev,
-                                            password: e.target.value,
-                                        }))}
+                                        onChange={(e) =>
+                                            setAgentForm((prev) => ({
+                                                ...prev,
+                                                password: e.target.value,
+                                            }))
+                                        }
                                         placeholder="At least 8 characters"
                                         className="w-full rounded-lg border border-slate-200 px-3 py-2.5 pl-10 pr-11 text-sm outline-none focus:border-indigo-500 focus:ring-2 focus:ring-indigo-100"
                                     />
@@ -779,7 +986,11 @@ const AgentsPage = () => {
                                         onClick={() => setShowPassword((prev) => !prev)}
                                         className="absolute right-3 top-1/2 -translate-y-1/2 text-slate-400"
                                     >
-                                        {showPassword ? <EyeOff size={17} /> : <Eye size={17} />}
+                                        {showPassword ? (
+                                            <EyeOff size={17} />
+                                        ) : (
+                                            <Eye size={17} />
+                                        )}
                                     </button>
                                 </div>
 
@@ -788,13 +999,18 @@ const AgentsPage = () => {
                                 </p>
                             </div>
 
+                            {/* ERROR */}
+
                             {createError && (
                                 <div className="rounded-lg bg-red-50 p-3 text-sm text-red-700">
                                     {createError}
                                 </div>
                             )}
 
+                            {/* ACTIONS */}
+
                             <div className="flex justify-end gap-3 pt-2">
+
                                 <button
                                     type="button"
                                     onClick={closeCreateModal}
@@ -817,9 +1033,13 @@ const AgentsPage = () => {
 
                                     {creatingAgent ? 'Creating...' : 'Create Agent'}
                                 </button>
+
                             </div>
+
                         </form>
+
                     </div>
+
                 </div>
             )}
 
@@ -827,6 +1047,7 @@ const AgentsPage = () => {
 
             {createdCredentials && (
                 <div className="rounded-xl border border-amber-200 bg-amber-50 p-5">
+
                     <div className="flex items-center gap-2">
                         <ShieldCheck size={19} className="text-amber-700" />
 
@@ -840,6 +1061,7 @@ const AgentsPage = () => {
                     </p>
 
                     <div className="mt-4 space-y-2 rounded-lg border border-amber-200 bg-white p-4 text-sm">
+
                         <p>
                             <span className="font-semibold text-slate-600">Name:</span>{' '}
                             {createdCredentials.name}
@@ -851,18 +1073,27 @@ const AgentsPage = () => {
                         </p>
 
                         <p className="break-all">
-                            <span className="font-semibold text-slate-600">Temporary password:</span>{' '}
+                            <span className="font-semibold text-slate-600">
+                                Temporary password:
+                            </span>{' '}
                             {createdCredentials.password}
                         </p>
+
                     </div>
 
                     <div className="mt-4 flex flex-wrap gap-3">
+
                         <button
                             type="button"
                             onClick={handleCopyCredentials}
                             className="flex items-center gap-2 rounded-lg bg-amber-700 px-4 py-2.5 text-xs font-semibold text-white hover:bg-amber-800"
                         >
-                            {copiedCredentials ? <Check size={15} /> : <Copy size={15} />}
+                            {copiedCredentials ? (
+                                <Check size={15} />
+                            ) : (
+                                <Copy size={15} />
+                            )}
+
                             {copiedCredentials ? 'Copied' : 'Copy Credentials'}
                         </button>
 
@@ -873,7 +1104,9 @@ const AgentsPage = () => {
                         >
                             Close
                         </button>
+
                     </div>
+
                 </div>
             )}
 
@@ -881,8 +1114,11 @@ const AgentsPage = () => {
 
             {canManageAgents && showAssignmentModal && selectedAgent && (
                 <div className="fixed inset-0 z-50 flex items-center justify-center overflow-y-auto bg-black/40 p-4">
+
                     <div className="my-8 w-full max-w-lg overflow-hidden rounded-2xl bg-white shadow-xl">
+
                         <div className="flex items-center justify-between border-b border-slate-100 p-5">
+
                             <div>
                                 <h2 className="text-lg font-bold text-slate-900">
                                     Assign Properties
@@ -901,11 +1137,17 @@ const AgentsPage = () => {
                             >
                                 <X size={19} />
                             </button>
+
                         </div>
 
                         <form onSubmit={handleAssignProperties}>
+
                             <div className="space-y-5 p-5">
+
+                                {/* SELECTED AGENT */}
+
                                 <div className="flex items-center gap-3 rounded-xl border border-slate-200 bg-slate-50 p-4">
+
                                     <div className="flex h-11 w-11 items-center justify-center rounded-full bg-indigo-100 text-sm font-semibold text-indigo-700">
                                         {getInitials(selectedAgent.name)}
                                     </div>
@@ -923,10 +1165,15 @@ const AgentsPage = () => {
                                     <span className="ml-auto rounded-full bg-indigo-100 px-2.5 py-1 text-xs font-medium text-indigo-700">
                                         Agent
                                     </span>
+
                                 </div>
 
+                                {/* PROPERTY LIST */}
+
                                 <div>
+
                                     <div className="mb-3 flex items-center justify-between">
+
                                         <div>
                                             <h3 className="text-sm font-semibold text-slate-800">
                                                 Available Websites
@@ -940,29 +1187,43 @@ const AgentsPage = () => {
                                         <span className="rounded-full bg-indigo-50 px-2.5 py-1 text-xs font-semibold text-indigo-700">
                                             {selectedPropertyIds.length} selected
                                         </span>
+
                                     </div>
 
                                     {loadingAgentProperties ? (
                                         <div className="rounded-xl border border-slate-200 p-8 text-center">
-                                            <RefreshCw size={24} className="mx-auto animate-spin text-indigo-600" />
+
+                                            <RefreshCw
+                                                size={24}
+                                                className="mx-auto animate-spin text-indigo-600"
+                                            />
 
                                             <p className="mt-3 text-sm text-slate-500">
                                                 Loading existing assignments...
                                             </p>
+
                                         </div>
                                     ) : activeProperties.length === 0 ? (
                                         <div className="rounded-xl border border-dashed border-slate-300 p-8 text-center">
-                                            <Building2 size={28} className="mx-auto text-slate-300" />
+
+                                            <Building2
+                                                size={28}
+                                                className="mx-auto text-slate-300"
+                                            />
 
                                             <p className="mt-3 text-sm font-medium text-slate-600">
                                                 No active properties found
                                             </p>
+
                                         </div>
                                     ) : (
                                         <div className="max-h-64 space-y-2 overflow-y-auto pr-1">
+
                                             {activeProperties.map((property) => {
                                                 const propertyId = String(property.propertyId);
-                                                const isSelected = selectedPropertyIds.includes(propertyId);
+
+                                                const isSelected =
+                                                    selectedPropertyIds.includes(propertyId);
 
                                                 return (
                                                     <label
@@ -973,11 +1234,17 @@ const AgentsPage = () => {
                                                                 : 'border-slate-200 hover:bg-slate-50'
                                                         }`}
                                                     >
+
                                                         <input
                                                             type="checkbox"
                                                             checked={isSelected}
-                                                            disabled={assigningProperties || loadingAgentProperties}
-                                                            onChange={() => handlePropertySelection(propertyId)}
+                                                            disabled={
+                                                                assigningProperties ||
+                                                                loadingAgentProperties
+                                                            }
+                                                            onChange={() =>
+                                                                handlePropertySelection(propertyId)
+                                                            }
                                                             className="h-4 w-4 rounded border-slate-300 text-indigo-600"
                                                         />
 
@@ -996,20 +1263,30 @@ const AgentsPage = () => {
                                                         </div>
 
                                                         {isSelected && (
-                                                            <Check size={18} className="shrink-0 text-indigo-600" />
+                                                            <Check
+                                                                size={18}
+                                                                className="shrink-0 text-indigo-600"
+                                                            />
                                                         )}
+
                                                     </label>
                                                 );
                                             })}
+
                                         </div>
                                     )}
+
                                 </div>
+
+                                {/* INFORMATION */}
 
                                 <div className="rounded-lg border border-blue-100 bg-blue-50 p-3">
                                     <p className="text-xs leading-5 text-blue-800">
                                         Checked websites will be accessible to this agent. Unchecked websites will have their access removed. Changes only affect properties you are authorized to manage.
                                     </p>
                                 </div>
+
+                                {/* ERROR */}
 
                                 {assignmentError && (
                                     <div className="rounded-lg border border-red-200 bg-red-50 p-3">
@@ -1018,13 +1295,20 @@ const AgentsPage = () => {
                                         </p>
                                     </div>
                                 )}
+
                             </div>
 
+                            {/* MODAL FOOTER */}
+
                             <div className="flex justify-end gap-3 border-t border-slate-100 bg-slate-50 p-5">
+
                                 <button
                                     type="button"
                                     onClick={closeAssignmentModal}
-                                    disabled={assigningProperties || loadingAgentProperties}
+                                    disabled={
+                                        assigningProperties ||
+                                        loadingAgentProperties
+                                    }
                                     className="rounded-lg border border-slate-200 bg-white px-4 py-2.5 text-sm font-semibold text-slate-600"
                                 >
                                     Cancel
@@ -1032,22 +1316,36 @@ const AgentsPage = () => {
 
                                 <button
                                     type="submit"
-                                    disabled={assigningProperties || loadingAgentProperties || Boolean(assignmentError)}
+                                    disabled={
+                                        assigningProperties ||
+                                        loadingAgentProperties ||
+                                        Boolean(assignmentError)
+                                    }
                                     className="flex items-center gap-2 rounded-lg bg-indigo-600 px-4 py-2.5 text-sm font-semibold text-white hover:bg-indigo-700 disabled:opacity-50"
                                 >
                                     {assigningProperties ? (
-                                        <RefreshCw size={16} className="animate-spin" />
+                                        <RefreshCw
+                                            size={16}
+                                            className="animate-spin"
+                                        />
                                     ) : (
                                         <Check size={16} />
                                     )}
 
-                                    {assigningProperties ? 'Saving...' : 'Save Assignments'}
+                                    {assigningProperties
+                                        ? 'Saving...'
+                                        : 'Save Assignments'}
                                 </button>
+
                             </div>
+
                         </form>
+
                     </div>
+
                 </div>
             )}
+
         </div>
     );
 };
