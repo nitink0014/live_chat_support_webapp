@@ -23,17 +23,22 @@ async function initializeWidget(script) {
         return;
     }
 
+    // Production API URL.
     const apiUrl = (
         script.dataset.apiUrl ||
-        'http://localhost:5000/api'
+        'https://live-chat-support-webapp.onrender.com/api'
     ).replace(/\/+$/, '');
 
+    // Production Socket.IO URL.
     const socketUrl = (
         script.dataset.socketUrl ||
-        new URL(apiUrl).origin
+        'https://live-chat-support-webapp.onrender.com'
     ).replace(/\/+$/, '');
 
     try {
+        console.log('Chat Support: Initializing widget...');
+        console.log('Chat Support: API URL:', apiUrl);
+
         // Fetch public widget configuration.
         const response = await fetch(
             `${apiUrl}/widgets/public/${encodeURIComponent(publicKey)}`
@@ -47,10 +52,16 @@ async function initializeWidget(script) {
             );
         }
 
+        // Avoid mounting the same widget more than once.
+        const hostId = `chat-support-widget-${publicKey}`;
+
+        if (document.getElementById(hostId)) {
+            return;
+        }
+
         // Create widget host.
         const host = document.createElement('div');
-
-        host.id = `chat-support-widget-${publicKey}`;
+        host.id = hostId;
 
         document.body.appendChild(host);
 
@@ -85,13 +96,25 @@ async function initializeWidget(script) {
             </React.StrictMode>
         );
 
+        console.log('Chat Support: Widget initialized successfully.');
+
     } catch (error) {
         console.error(
             'Chat Support Widget:',
-            error.message
+            error
         );
     }
 }
 
-// Start initialization using the captured script.
-initializeWidget(installationScript);
+// Wait until body exists before mounting.
+function startWidget() {
+    initializeWidget(installationScript);
+}
+
+if (document.body) {
+    startWidget();
+} else {
+    document.addEventListener('DOMContentLoaded', startWidget, {
+        once: true,
+    });
+}

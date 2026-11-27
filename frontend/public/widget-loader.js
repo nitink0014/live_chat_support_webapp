@@ -24,19 +24,30 @@
 
     widgetScript.dataset.widgetKey = publicKey;
 
-    if (installationScript.dataset.apiUrl) {
-        widgetScript.dataset.apiUrl =
-            installationScript.dataset.apiUrl;
-    }
+    widgetScript.dataset.apiUrl =
+        installationScript.dataset.apiUrl ||
+        'https://live-chat-support-webapp.onrender.com/api';
 
-    if (installationScript.dataset.socketUrl) {
-        widgetScript.dataset.socketUrl =
-            installationScript.dataset.socketUrl;
-    }
+    widgetScript.dataset.socketUrl =
+        installationScript.dataset.socketUrl ||
+        'https://live-chat-support-webapp.onrender.com';
 
     widgetScript.onerror = function () {
-        console.error('Chat Support: Unable to load widget.js');
+        console.error(
+            'Chat Support: Unable to load widget.js',
+            widgetScript.src
+        );
     };
 
-    document.head.appendChild(widgetScript);
+    function loadWidget() {
+        document.head.appendChild(widgetScript);
+    }
+
+    if (document.head) {
+        loadWidget();
+    } else {
+        document.addEventListener('DOMContentLoaded', loadWidget, {
+            once: true
+        });
+    }
 })();
