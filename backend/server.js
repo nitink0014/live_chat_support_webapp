@@ -18,6 +18,7 @@ import conversationRoutes from './routes/conversationRoutes.js';
 import widgetRoutes from './routes/widgetRoutes.js';
 import visitorRoutes from './routes/visitorRoutes.js';
 import dashboardRoutes from './routes/dashboardRoutes.js';
+import pushSubscriptionRoutes from './routes/pushSubscriptionRoutes.js';
 
 const app = express();
 const server = createServer(app);
@@ -262,6 +263,9 @@ app.use('/api/widgets', widgetRoutes);
 app.use('/api/visitors', visitorRoutes);
 
 app.use('/api/dashboard', dashboardRoutes);
+
+// Push notification subscription routes
+app.use('/api/notifications', pushSubscriptionRoutes);
 
 // ---------------------------------------------
 // 10. 404 handler
