@@ -4,27 +4,7 @@ import Widget from '../models/Widget.js';
 import Property from '../models/Property.js';
 import Organization from '../models/Organization.js';
 
-// Validate the website origin against the property's allowed domains
-const isAllowedOrigin = (origin, allowedDomains = []) => {
-    if (!origin) return false;
-
-    try {
-        const hostname = new URL(origin).hostname.toLowerCase();
-
-        return allowedDomains.some((domain) => {
-            const allowedHostname = domain
-                .trim()
-                .toLowerCase()
-                .replace(/^https?:\/\//, '')
-                .replace(/\/.*$/, '')
-                .replace(/:\d+$/, '');
-
-            return hostname === allowedHostname;
-        });
-    } catch {
-        return false;
-    }
-};
+import { isAllowedWidgetOrigin } from '../utils/widgetOrigin.js';
 
 // Shared validation for public widget requests
 const getActiveWidgetContext = async (req) => {
@@ -40,7 +20,10 @@ const getActiveWidgetContext = async (req) => {
     });
 
     if (!widget) {
-        return { error: 'Widget not found or disabled.', status: 404 };
+        return {
+            error: 'Widget not found or disabled.',
+            status: 404,
+        };
     }
 
     const property = await Property.findOne({
@@ -50,7 +33,10 @@ const getActiveWidgetContext = async (req) => {
     });
 
     if (!property) {
-        return { error: 'Website property is unavailable.', status: 404 };
+        return {
+            error: 'Website property is unavailable.',
+            status: 404,
+        };
     }
 
     const organization = await Organization.findOne({
@@ -59,10 +45,19 @@ const getActiveWidgetContext = async (req) => {
     });
 
     if (!organization) {
-        return { error: 'Organization is unavailable.', status: 404 };
+        return {
+            error: 'Organization is unavailable.',
+            status: 404,
+        };
     }
 
-    if (!isAllowedOrigin(req.get('origin'), property.allowedDomains)) {
+    // Validate customer website domain using shared utility
+    const isAllowed = isAllowedWidgetOrigin(
+        req.get('origin'),
+        property.allowedDomains
+    );
+
+    if (!isAllowed) {
         return {
             error: 'This website domain is not allowed to use the widget.',
             status: 403,
@@ -121,7 +116,12 @@ export const trackVisitor = async (req, res) => {
 
         const { widget, property } = context;
 
-        const validDevices = ['desktop', 'mobile', 'tablet', 'unknown'];
+        const validDevices = [
+            'desktop',
+            'mobile',
+            'tablet',
+            'unknown',
+        ];
 
         const visitor = await Visitor.findOneAndUpdate(
             {
@@ -139,7 +139,9 @@ export const trackVisitor = async (req, res) => {
                     browserVersion: browserVersion || null,
                     operatingSystem: operatingSystem || 'Unknown',
                     operatingSystemVersion: operatingSystemVersion || null,
-                    device: validDevices.includes(device) ? device : 'unknown',
+                    device: validDevices.includes(device)
+                        ? device
+                        : 'unknown',
                     userAgent: req.get('user-agent') || null,
                     ipAddress: req.ip || null,
                     isOnline: true,
@@ -190,7 +192,12 @@ export const identifyVisitor = async (req, res) => {
             });
         }
 
-        if (!name || typeof name !== 'string' || name.trim().length < 2 || name.trim().length > 80) {
+        if (
+            !name ||
+            typeof name !== 'string' ||
+            name.trim().length < 2 ||
+            name.trim().length > 80
+        ) {
             return res.status(400).json({
                 success: false,
                 message: 'Name must be between 2 and 80 characters.',
@@ -232,7 +239,9 @@ export const identifyVisitor = async (req, res) => {
             {
                 $set: {
                     name: name.trim(),
-                    email: email ? email.trim().toLowerCase() : null,
+                    email: email
+                        ? email.trim().toLowerCase()
+                        : null,
                     lastSeen: new Date(),
                 },
             },

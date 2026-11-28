@@ -12,12 +12,50 @@ import Conversation from '../models/Conversation.js';
 import Message from '../models/Message.js';
 
 import { sendPushNotification } from '../services/pushNotificationService.js';
+import { isAllowedWidgetOrigin } from '../utils/widgetOrigin.js';
 
 // ==========================================
 // SOCKET SERVER INSTANCE
 // ==========================================
 
 let ioInstance = null;
+
+// ==========================================
+// TRUSTED DASHBOARD ORIGINS
+// ==========================================
+
+const getTrustedOrigins = () => {
+    const configuredOrigins = [
+        process.env.CLIENT_URL,
+        ...(process.env.ALLOWED_ORIGINS || '').split(','),
+    ];
+
+    const developmentOrigins = [
+        'http://localhost:5173',
+        'http://localhost:5174',
+        'http://127.0.0.1:5173',
+        'http://127.0.0.1:5174',
+        'http://localhost:5500',
+        'http://127.0.0.1:5500',
+    ];
+
+    return [
+        ...new Set(
+            [...configuredOrigins, ...developmentOrigins]
+                .map((origin) => origin?.trim())
+                .filter(Boolean)
+                .map((origin) => origin.replace(/\/$/, ''))
+        ),
+    ];
+};
+
+const isTrustedAgentOrigin = (origin) => {
+    if (!origin) return false;
+
+    return getTrustedOrigins().includes(
+        origin.replace(/\/$/, '')
+    );
+};
 
 // ==========================================
 // COOKIE HELPER
@@ -37,31 +75,6 @@ const getCookie = (cookieHeader, cookieName) => {
     }
 
     return null;
-};
-
-// ==========================================
-// DOMAIN VALIDATION
-// ==========================================
-
-const isAllowedOrigin = (origin, allowedDomains = []) => {
-    if (!origin) return false;
-
-    try {
-        const hostname = new URL(origin).hostname.toLowerCase();
-
-        return allowedDomains.some((domain) => {
-            const allowedHost = domain
-                .trim()
-                .replace(/^https?:\/\//i, '')
-                .split('/')[0]
-                .split(':')[0]
-                .toLowerCase();
-
-            return hostname === allowedHost;
-        });
-    } catch {
-        return false;
-    }
 };
 
 // ==========================================
@@ -99,7 +112,6 @@ export const disconnectAgentSockets = (userId) => {
 
     const agentRoom = getAgentRoom(userId.toString());
 
-    // Disconnect every socket belonging to this agent.
     ioInstance.in(agentRoom).disconnectSockets(true);
 
     console.log(
@@ -112,6 +124,15 @@ export const disconnectAgentSockets = (userId) => {
 // ==========================================
 
 const authenticateAgent = async (socket) => {
+    // Agent dashboard connections must come from a trusted origin.
+    const origin = socket.handshake.headers.origin;
+
+    if (!isTrustedAgentOrigin(origin)) {
+        throw new Error(
+            'Agent connection from an untrusted website is not allowed.'
+        );
+    }
+
     const cookieHeader = socket.handshake.headers.cookie;
 
     const token = getCookie(
@@ -229,9 +250,15 @@ const authenticateVisitor = async (socket) => {
         throw new Error('Organization not found or inactive.');
     }
 
+    // Validate the visitor website using the shared domain utility.
     const origin = socket.handshake.headers.origin;
 
-    if (!isAllowedOrigin(origin, property.allowedDomains)) {
+    const isAllowed = isAllowedWidgetOrigin(
+        origin,
+        property.allowedDomains
+    );
+
+    if (!isAllowed) {
         throw new Error('This website domain is not allowed.');
     }
 
@@ -272,10 +299,11 @@ const joinConversation = async (socket, conversationId) => {
         _id: conversationId,
         organization: socket.data.organizationId,
         property: socket.data.propertyId,
+        status: 'open',
     });
 
     if (!conversation) {
-        throw new Error('Conversation not found.');
+        throw new Error('Open conversation not found.');
     }
 
     // Visitor can only join their own conversation.
@@ -663,12 +691,14 @@ const handleSendMessage = async (
         });
 
     } catch (error) {
-        callback({
-            success: false,
-            message:
-                error.message ||
-                'Unable to send message.',
-        });
+        if (typeof callback === 'function') {
+            callback({
+                success: false,
+                message:
+                    error.message ||
+                    'Unable to send message.',
+            });
+        }
     }
 };
 
@@ -723,6 +753,10 @@ const handleTyping = async (
                 );
 
         } else if (socket.data.role === 'agent') {
+            if (!socket.data.permissions?.manageConversations) {
+                return;
+            }
+
             const isAdmin =
                 socket.data.membershipRole === 'admin';
 
@@ -886,6 +920,9 @@ const handleVisitorDisconnect = (
 const initializeSocketServer = (httpServer) => {
     const io = new Server(httpServer, {
         cors: {
+            // Visitor domains are validated against their widget's
+            // Property.allowedDomains during socket authentication.
+            // Agent origins are separately checked against trusted origins.
             origin: true,
             credentials: true,
         },

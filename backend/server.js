@@ -1,8 +1,8 @@
 
 import 'dotenv/config';
 
-import { createServer } from 'http';
 import express from 'express';
+import { createServer } from 'http';
 import cors from 'cors';
 import helmet from 'helmet';
 import cookieParser from 'cookie-parser';
@@ -13,180 +13,303 @@ import initializeSocketServer from './sockets/socketServer.js';
 // Routes
 import authRoutes from './routes/authRoutes.js';
 import propertyRoutes from './routes/propertyRoutes.js';
-import pushSubscriptionRoutes from './routes/pushSubscriptionRoutes.js';
 import agentRoutes from './routes/agentRoutes.js';
 import conversationRoutes from './routes/conversationRoutes.js';
 import widgetRoutes from './routes/widgetRoutes.js';
 import visitorRoutes from './routes/visitorRoutes.js';
 import dashboardRoutes from './routes/dashboardRoutes.js';
 
-// Middleware
-import protect from './middleware/authMiddleware.js';
-import propertyAccess from './middleware/propertyAccessMiddleware.js';
-
 const app = express();
+const server = createServer(app);
 
-// ==================================
-// CORS CONFIGURATION
-// ==================================
+const PORT = process.env.PORT || 5000;
 
-const allowedOrigins = [
-    process.env.CLIENT_URL || 'http://localhost:5173',
+// ---------------------------------------------
+// 1. Normalize origins
+// ---------------------------------------------
 
-    // Additional trusted origins from environment variables
-    ...(process.env.ALLOWED_ORIGINS || '')
-        .split(',')
-        .map((origin) => origin.trim())
-        .filter(Boolean),
+const normalizeOrigin = (value) => {
+    if (!value) return null;
+
+    try {
+        return new URL(value.trim()).origin;
+    } catch {
+        return null;
+    }
+};
+
+// ---------------------------------------------
+// 2. Trusted origins for private APIs
+// ---------------------------------------------
+
+const configuredOrigins = [
+    process.env.CLIENT_URL,
+    ...(process.env.ALLOWED_ORIGINS || '').split(','),
 ];
 
-// Allow local widget testing only outside production.
-if (process.env.NODE_ENV !== 'production') {
-    allowedOrigins.push(
-        'http://127.0.0.1:5500',
-        'http://localhost:5500',
-        'http://localhost:5174'
-    );
-}
+const developmentOrigins =
+    process.env.NODE_ENV !== 'production'
+        ? [
+              'http://localhost:5173',
+              'http://localhost:5174',
+              'http://localhost:5500',
+          ]
+        : [];
 
-app.use(cors({
+const trustedOrigins = [
+    ...new Set(
+        [...configuredOrigins, ...developmentOrigins]
+            .map(normalizeOrigin)
+            .filter(Boolean)
+    ),
+];
+
+console.log('Trusted CORS origins:', trustedOrigins);
+
+// ---------------------------------------------
+// 3. Identify public widget requests
+// ---------------------------------------------
+
+const isPublicWidgetRequest = (req) => {
+    const path = req.path;
+
+    const method =
+        req.method === 'OPTIONS'
+            ? req
+                  .get('access-control-request-method')
+                  ?.toUpperCase()
+            : req.method;
+
+    if (!method) return false;
+
+    // Public widget configuration
+    if (
+        method === 'GET' &&
+        /^\/api\/widgets\/public\/[^/]+\/?$/.test(path)
+    ) {
+        return true;
+    }
+
+    // Public visitor tracking and identification
+    if (
+        method === 'POST' &&
+        [
+            '/api/visitors/track',
+            '/api/visitors/identify',
+        ].includes(path)
+    ) {
+        return true;
+    }
+
+    // Public conversation creation
+    if (
+        method === 'POST' &&
+        path === '/api/conversations'
+    ) {
+        return true;
+    }
+
+    // Public visitor messages
+    if (
+        method === 'POST' &&
+        path === '/api/conversations/messages'
+    ) {
+        return true;
+    }
+
+    // Public visitor message history
+    if (
+        method === 'GET' &&
+        /^\/api\/conversations\/visitor\/[^/]+\/messages\/?$/.test(
+            path
+        )
+    ) {
+        return true;
+    }
+
+    return false;
+};
+
+// ---------------------------------------------
+// 4. Public widget CORS
+// ---------------------------------------------
+
+const publicWidgetCors = cors({
+    origin: '*',
+    credentials: false,
+    methods: ['GET', 'POST', 'OPTIONS'],
+    allowedHeaders: [
+        'Content-Type',
+        'Authorization',
+    ],
+    optionsSuccessStatus: 204,
+});
+
+// ---------------------------------------------
+// 5. Private API CORS
+// ---------------------------------------------
+
+const privateCors = cors({
     origin: (origin, callback) => {
-        // Allow requests without an Origin header (e.g. Postman).
+        // Allow requests without an Origin header
         if (!origin) {
             return callback(null, true);
         }
 
-        if (allowedOrigins.includes(origin)) {
+        const normalizedOrigin = normalizeOrigin(origin);
+
+        if (trustedOrigins.includes(normalizedOrigin)) {
             return callback(null, true);
         }
 
-        console.warn('CORS blocked origin:', origin);
+        console.error('Private CORS blocked origin:', origin);
 
-        return callback(new Error('Origin not allowed by CORS.'));
+        return callback(
+            new Error('Origin not allowed by CORS.')
+        );
     },
 
     credentials: true,
-}));
 
-// ==================================
-// SECURITY
-// ==================================
+    methods: [
+        'GET',
+        'POST',
+        'PUT',
+        'PATCH',
+        'DELETE',
+        'OPTIONS',
+    ],
+
+    allowedHeaders: [
+        'Content-Type',
+        'Authorization',
+        'X-Property-Id',
+    ],
+
+    optionsSuccessStatus: 204,
+});
+
+// ---------------------------------------------
+// 6. Apply CORS before other middleware
+// ---------------------------------------------
+
+app.use((req, res, next) => {
+    const publicRequest = isPublicWidgetRequest(req);
+
+    console.log('CORS DEBUG:', {
+        method: req.method,
+        path: req.path,
+        origin: req.get('origin'),
+        requestedMethod: req.get(
+            'access-control-request-method'
+        ),
+        publicRequest,
+    });
+
+    if (publicRequest) {
+        return publicWidgetCors(req, res, next);
+    }
+
+    return privateCors(req, res, next);
+});
+
+// ---------------------------------------------
+// 7. Security and body middleware
+// ---------------------------------------------
 
 app.use(helmet());
 
-// ==================================
-// GLOBAL MIDDLEWARE
-// ==================================
-
-app.use(express.json());
-app.use(express.urlencoded({ extended: true }));
-app.use(cookieParser());
-
-// ==================================
-// HEALTH CHECK
-// ==================================
-
-app.get('/api/health', (req, res) => {
-    res.status(200).json({
-        success: true,
-        message: 'Chat Support API is running',
-    });
-});
-
-// ==================================
-// API ROUTES
-// ==================================
-
-app.use('/api/auth', authRoutes);
-app.use('/api/properties', propertyRoutes);
-app.use('/api/notifications', pushSubscriptionRoutes);
-app.use('/api/agents', agentRoutes);
-app.use('/api/conversations', conversationRoutes);
-app.use('/api/widgets', widgetRoutes);
-app.use('/api/visitors', visitorRoutes);
-app.use('/api/dashboard', dashboardRoutes);
-
-// ==================================
-// TEMPORARY DEBUGGING ROUTE
-// ==================================
-
-app.get('/api/test/headers', (req, res) => {
-    res.status(200).json({
-        success: true,
-        propertyId: req.headers['x-property-id'] || null,
-        receivedHeaders: req.headers,
-    });
-});
-
-// ==================================
-// TEMPORARY PROPERTY AUTHORIZATION TEST
-// ==================================
-
-app.get(
-    '/api/test/property-access',
-    protect,
-    propertyAccess,
-    (req, res) => {
-        res.status(200).json({
-            success: true,
-            message: 'Property access verified successfully.',
-            userId: req.user._id,
-            organizationId: req.organizationId,
-            propertyId: req.propertyId,
-            propertyName: req.property.name,
-            role: req.membership.role,
-        });
-    }
+app.use(
+    express.json({
+        limit: '10mb',
+    })
 );
 
-// ==================================
-// 404 HANDLER
-// ==================================
+app.use(
+    express.urlencoded({
+        extended: true,
+        limit: '10mb',
+    })
+);
+
+app.use(cookieParser());
+
+// ---------------------------------------------
+// 8. Health check
+// ---------------------------------------------
+
+app.get('/', (req, res) => {
+    res.status(200).json({
+        success: true,
+        message: 'Live Chat Support API is running',
+    });
+});
+
+// ---------------------------------------------
+// 9. API routes
+// ---------------------------------------------
+
+app.use('/api/auth', authRoutes);
+
+app.use('/api/properties', propertyRoutes);
+
+app.use('/api/agents', agentRoutes);
+
+app.use('/api/conversations', conversationRoutes);
+
+app.use('/api/widgets', widgetRoutes);
+
+app.use('/api/visitors', visitorRoutes);
+
+app.use('/api/dashboard', dashboardRoutes);
+
+// ---------------------------------------------
+// 10. 404 handler
+// ---------------------------------------------
 
 app.use((req, res) => {
     res.status(404).json({
         success: false,
-        message: 'API route not found.',
+        message: `Route not found: ${req.method} ${req.originalUrl}`,
     });
 });
 
-// ==================================
-// GLOBAL ERROR HANDLER
-// ==================================
+// ---------------------------------------------
+// 11. Global error handler
+// ---------------------------------------------
 
-app.use((error, req, res, next) => {
-    console.error('Unhandled server error:', error);
+app.use((err, req, res, next) => {
+    console.error('Server Error:', err.message);
 
-    res.status(500).json({
+    if (res.headersSent) {
+        return next(err);
+    }
+
+    res.status(err.status || 500).json({
         success: false,
-        message: 'Internal server error.',
+        message:
+            process.env.NODE_ENV === 'production'
+                ? 'Internal server error'
+                : err.message,
     });
 });
 
-// ==================================
-// SERVER STARTUP
-// ==================================
-
-const PORT = process.env.PORT || 5000;
+// ---------------------------------------------
+// 12. Start server
+// ---------------------------------------------
 
 const startServer = async () => {
     try {
         await connectDB();
 
-        const httpServer = createServer(app);
+        initializeSocketServer(server);
 
-        const io = initializeSocketServer(httpServer);
-
-        app.set('io', io);
-
-        httpServer.listen(PORT, () => {
+        server.listen(PORT, () => {
             console.log(`Server running on port ${PORT}`);
-            console.log('Socket.IO server initialized.');
-            console.log('Allowed CORS origins:', allowedOrigins);
         });
-
     } catch (error) {
-        console.error('Server startup failed:', error);
+        console.error('Failed to start server:', error);
+
         process.exit(1);
     }
 };

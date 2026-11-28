@@ -8,6 +8,8 @@ import Property from '../models/Property.js';
 import Organization from '../models/Organization.js';
 import PropertyMember from '../models/PropertyMember.js';
 
+import { isAllowedWidgetOrigin } from '../utils/widgetOrigin.js';
+
 // ==========================================
 // HELPER: BROADCAST ASSIGNMENT UPDATE
 // ==========================================
@@ -28,31 +30,6 @@ const broadcastAssignmentUpdate = (req, conversation, action) => {
         conversationId: conversation._id.toString(),
         conversation,
     });
-};
-
-// ==========================================
-// HELPER: VALIDATE WEBSITE DOMAIN
-// ==========================================
-
-const isAllowedOrigin = (origin, allowedDomains = []) => {
-    if (!origin) return false;
-
-    try {
-        const hostname = new URL(origin).hostname.toLowerCase();
-
-        return allowedDomains.some((domain) => {
-            const allowedHostname = domain
-                .trim()
-                .toLowerCase()
-                .replace(/^https?:\/\//, '')
-                .replace(/\/.*$/, '')
-                .replace(/:\d+$/, '');
-
-            return hostname === allowedHostname;
-        });
-    } catch {
-        return false;
-    }
 };
 
 // ==========================================
@@ -106,7 +83,13 @@ const getActiveWidgetContext = async (req) => {
         };
     }
 
-    if (!isAllowedOrigin(req.get('origin'), property.allowedDomains)) {
+    // Validate customer website domain using shared utility
+    const isAllowed = isAllowedWidgetOrigin(
+        req.get('origin'),
+        property.allowedDomains
+    );
+
+    if (!isAllowed) {
         return {
             error: 'This website domain is not allowed to use the widget.',
             status: 403,
@@ -276,7 +259,7 @@ export const getPropertyConversations = async (req, res) => {
             property: req.propertyId,
         };
 
-        // Filter by conversation status.
+        // Filter by conversation status
         if (req.query.status) {
             if (!['open', 'closed'].includes(req.query.status)) {
                 return res.status(400).json({
@@ -364,7 +347,10 @@ export const assignConversation = async (req, res) => {
 
         // Agent can only assign a conversation to themselves.
         if (isAgent) {
-            if (agentId && agentId.toString() !== req.user._id.toString()) {
+            if (
+                agentId &&
+                agentId.toString() !== req.user._id.toString()
+            ) {
                 return res.status(403).json({
                     success: false,
                     message: 'Agents can only assign conversations to themselves.',
@@ -407,7 +393,7 @@ export const assignConversation = async (req, res) => {
             });
         }
 
-        // Verify the target user account is active.
+        // Verify target user account is active.
         const User = mongoose.model('User');
 
         const targetUser = await User.findOne({

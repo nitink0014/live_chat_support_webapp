@@ -4,6 +4,8 @@ import crypto from 'crypto';
 import Widget from '../models/Widget.js';
 import Property from '../models/Property.js';
 
+import { isAllowedWidgetOrigin } from '../utils/widgetOrigin.js';
+
 // Create a widget for a property
 export const createWidget = async (req, res) => {
     try {
@@ -265,71 +267,6 @@ export const updateWidgetStatus = async (req, res) => {
     }
 };
 
-// Validate website origin against allowed property domains
-const isWidgetOriginAllowed = (origin, allowedDomains = []) => {
-    if (!origin || !Array.isArray(allowedDomains)) {
-        return false;
-    }
-
-    try {
-        const parsedOrigin = new URL(origin);
-
-        if (!['http:', 'https:'].includes(parsedOrigin.protocol)) {
-            return false;
-        }
-
-        const hostname = parsedOrigin.hostname.toLowerCase();
-        const port = parsedOrigin.port;
-
-        return allowedDomains.some((domain) => {
-            if (typeof domain !== 'string' || !domain.trim()) {
-                return false;
-            }
-
-            const value = domain.trim().toLowerCase();
-
-            // Wildcard subdomain support: *.example.com
-            if (value.startsWith('*.')) {
-                const baseDomain = value.slice(2);
-
-                return (
-                    hostname !== baseDomain &&
-                    hostname.endsWith(`.${baseDomain}`)
-                );
-            }
-
-            let configuredUrl;
-
-            try {
-                configuredUrl = new URL(
-                    value.includes('://')
-                        ? value
-                        : `https://${value}`
-                );
-            } catch {
-                return false;
-            }
-
-            const configuredHostname =
-                configuredUrl.hostname.toLowerCase();
-
-            // Hostname must match
-            if (hostname !== configuredHostname) {
-                return false;
-            }
-
-            // If a port is configured, require an exact port match
-            if (configuredUrl.port) {
-                return port === configuredUrl.port;
-            }
-
-            return true;
-        });
-    } catch {
-        return false;
-    }
-};
-
 // Public endpoint: Get widget configuration using public key
 export const getPublicWidget = async (req, res) => {
     try {
@@ -367,7 +304,7 @@ export const getPublicWidget = async (req, res) => {
             });
         }
 
-        const isAllowed = isWidgetOriginAllowed(
+        const isAllowed = isAllowedWidgetOrigin(
             req.get('origin'),
             property.allowedDomains
         );

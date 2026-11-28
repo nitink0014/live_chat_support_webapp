@@ -8,34 +8,20 @@ import Visitor from '../models/Visitor.js';
 import Property from '../models/Property.js';
 import Organization from '../models/Organization.js';
 
-// Check that the website is allowed to use this widget
-const isAllowedOrigin = (origin, allowedDomains = []) => {
-    if (!origin) return false;
+import { isAllowedWidgetOrigin } from '../utils/widgetOrigin.js';
 
-    try {
-        const hostname = new URL(origin).hostname.toLowerCase();
+// ==========================================
+// HELPER: VALIDATE PUBLIC WIDGET ACCESS
+// ==========================================
 
-        return allowedDomains.some((domain) => {
-            const allowedHostname = domain
-                .trim()
-                .toLowerCase()
-                .replace(/^https?:\/\//, '')
-                .replace(/\/.*$/, '')
-                .replace(/:\d+$/, '');
-
-            return hostname === allowedHostname;
-        });
-    } catch {
-        return false;
-    }
-};
-
-// Validate public widget access
 const getActiveWidgetContext = async (req) => {
     const publicKey = req.body?.publicKey || req.query?.publicKey;
 
     if (!publicKey || typeof publicKey !== 'string') {
-        return { error: 'Widget public key is required.' };
+        return {
+            error: 'Widget public key is required.',
+            status: 400,
+        };
     }
 
     const widget = await Widget.findOne({
@@ -75,7 +61,13 @@ const getActiveWidgetContext = async (req) => {
         };
     }
 
-    if (!isAllowedOrigin(req.get('origin'), property.allowedDomains)) {
+    // Validate customer website domain using shared utility
+    const isAllowed = isAllowedWidgetOrigin(
+        req.get('origin'),
+        property.allowedDomains
+    );
+
+    if (!isAllowed) {
         return {
             error: 'This website domain is not allowed to use the widget.',
             status: 403,
@@ -85,7 +77,10 @@ const getActiveWidgetContext = async (req) => {
     return { widget, property };
 };
 
-// Check whether an agent can access a conversation
+// ==========================================
+// HELPER: CHECK AGENT CONVERSATION ACCESS
+// ==========================================
+
 const canAccessConversation = (req, conversation) => {
     // Admin can access every conversation in their property
     if (req.membership?.role === 'admin') {
@@ -99,7 +94,10 @@ const canAccessConversation = (req, conversation) => {
     );
 };
 
-// 1. Visitor sends a message
+// ==========================================
+// 1. VISITOR SENDS A MESSAGE
+// ==========================================
+
 export const sendVisitorMessage = async (req, res) => {
     try {
         const {
@@ -212,7 +210,10 @@ export const sendVisitorMessage = async (req, res) => {
     }
 };
 
-// 2. Agent retrieves conversation messages
+// ==========================================
+// 2. AGENT RETRIEVES CONVERSATION MESSAGES
+// ==========================================
+
 export const getConversationMessages = async (req, res) => {
     try {
         if (!req.membership?.permissions?.manageConversations) {
@@ -276,7 +277,10 @@ export const getConversationMessages = async (req, res) => {
     }
 };
 
-// 3. Visitor retrieves their own conversation messages
+// ==========================================
+// 3. VISITOR RETRIEVES THEIR OWN MESSAGES
+// ==========================================
+
 export const getVisitorConversationMessages = async (req, res) => {
     try {
         const { conversationId } = req.params;
@@ -366,7 +370,10 @@ export const getVisitorConversationMessages = async (req, res) => {
     }
 };
 
-// 4. Agent sends a message
+// ==========================================
+// 4. AGENT SENDS A MESSAGE
+// ==========================================
+
 export const sendAgentMessage = async (req, res) => {
     try {
         if (!req.membership?.permissions?.manageConversations) {
