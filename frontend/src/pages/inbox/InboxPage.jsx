@@ -531,22 +531,35 @@ const InboxPage = () => {
                     }
                 }
 
-                setConversations((previous) =>
-                    previous.map((conversation) =>
-                        String(conversation._id) ===
-                        String(incomingConversationId)
-                            ? {
-                                  ...conversation,
-                                  lastMessage: newMessage.content,
-                                  lastMessageSenderType:
-                                      newMessage.senderType,
-                                  lastMessageAt:
-                                      newMessage.createdAt ||
-                                      new Date().toISOString(),
-                              }
-                            : conversation
-                    )
-                );
+             setConversations((previous) => {
+    const exists = previous.some(
+        (conversation) =>
+            String(conversation._id) ===
+            String(incomingConversationId)
+    );
+
+    if (!exists) {
+        // A new visitor conversation has arrived.
+        // Fetch the complete conversation including visitor details.
+        fetchConversations();
+
+        return previous;
+    }
+
+    return previous.map((conversation) =>
+        String(conversation._id) ===
+        String(incomingConversationId)
+            ? {
+                  ...conversation,
+                  lastMessage: newMessage.content,
+                  lastMessageSenderType: newMessage.senderType,
+                  lastMessageAt:
+                      newMessage.createdAt ||
+                      new Date().toISOString(),
+              }
+            : conversation
+    );
+});
 
                 setSelectedConversation((previous) =>
                     String(previous?._id) ===

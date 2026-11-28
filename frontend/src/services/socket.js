@@ -4,7 +4,8 @@ import { io } from 'socket.io-client';
 const SOCKET_URL =
     import.meta.env.VITE_SOCKET_URL || 'http://localhost:5000';
 
-let socket = null;
+let agentSocket = null;
+let visitorSocket = null;
 
 // ==========================================
 // CONNECT AGENT
@@ -15,39 +16,44 @@ export const connectAgentSocket = (propertyId) => {
         throw new Error('Property ID is required.');
     }
 
-    // Reuse the existing agent socket for the same property.
+    const normalizedPropertyId = String(propertyId);
+
+    // Reuse existing agent socket for the same property.
     if (
-        socket &&
-        socket.auth?.role === 'agent' &&
-        socket.auth?.propertyId === propertyId
+        agentSocket &&
+        agentSocket.auth?.role === 'agent' &&
+        String(agentSocket.auth?.propertyId) === normalizedPropertyId
     ) {
-        // Reconnect only if manually disconnected.
-        if (!socket.connected && !socket.active) {
-            socket.connect();
+        if (!agentSocket.connected && !agentSocket.active) {
+            agentSocket.connect();
         }
 
-        return socket;
+        return agentSocket;
     }
 
-    // Disconnect the previous socket if property changes.
-    if (socket) {
-        socket.disconnect();
-        socket = null;
+    // Disconnect old agent connection if property changes.
+    if (agentSocket) {
+        agentSocket.disconnect();
+        agentSocket = null;
     }
 
-    socket = io(SOCKET_URL, {
+    agentSocket = io(SOCKET_URL, {
         withCredentials: true,
         autoConnect: false,
         transports: ['websocket', 'polling'],
         auth: {
             role: 'agent',
-            propertyId,
+            propertyId: normalizedPropertyId,
         },
+        reconnection: true,
+        reconnectionAttempts: Infinity,
+        reconnectionDelay: 1000,
+        reconnectionDelayMax: 5000,
     });
 
-    socket.connect();
+    agentSocket.connect();
 
-    return socket;
+    return agentSocket;
 };
 
 // ==========================================
@@ -65,12 +71,29 @@ export const connectVisitorSocket = ({
         );
     }
 
-    if (socket) {
-        socket.disconnect();
-        socket = null;
+    // Reuse visitor connection if identity is unchanged.
+    if (
+        visitorSocket &&
+        visitorSocket.auth?.role === 'visitor' &&
+        visitorSocket.auth?.publicKey === publicKey &&
+        visitorSocket.auth?.visitorId === visitorId
+    ) {
+        visitorSocket.auth.currentPage = currentPage;
+
+        if (!visitorSocket.connected && !visitorSocket.active) {
+            visitorSocket.connect();
+        }
+
+        return visitorSocket;
     }
 
-    socket = io(SOCKET_URL, {
+    // Disconnect previous visitor connection.
+    if (visitorSocket) {
+        visitorSocket.disconnect();
+        visitorSocket = null;
+    }
+
+    visitorSocket = io(SOCKET_URL, {
         autoConnect: false,
         transports: ['websocket', 'polling'],
         auth: {
@@ -79,26 +102,54 @@ export const connectVisitorSocket = ({
             visitorId,
             currentPage,
         },
+        reconnection: true,
+        reconnectionAttempts: Infinity,
+        reconnectionDelay: 1000,
+        reconnectionDelayMax: 5000,
     });
 
-    socket.connect();
+    visitorSocket.connect();
 
-    return socket;
+    return visitorSocket;
 };
 
 // ==========================================
 // GET CURRENT SOCKET
 // ==========================================
 
-export const getSocket = () => socket;
+export const getSocket = (role = 'agent') => {
+    return role === 'visitor'
+        ? visitorSocket
+        : agentSocket;
+};
 
 // ==========================================
-// DISCONNECT SOCKET
+// DISCONNECT AGENT SOCKET
+// ==========================================
+
+export const disconnectAgentSocket = () => {
+    if (agentSocket) {
+        agentSocket.disconnect();
+        agentSocket = null;
+    }
+};
+
+// ==========================================
+// DISCONNECT VISITOR SOCKET
+// ==========================================
+
+export const disconnectVisitorSocket = () => {
+    if (visitorSocket) {
+        visitorSocket.disconnect();
+        visitorSocket = null;
+    }
+};
+
+// ==========================================
+// DISCONNECT ALL SOCKETS
 // ==========================================
 
 export const disconnectSocket = () => {
-    if (socket) {
-        socket.disconnect();
-        socket = null;
-    }
+    disconnectAgentSocket();
+    disconnectVisitorSocket();
 };
