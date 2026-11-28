@@ -8,6 +8,7 @@ import {
 } from 'react';
 
 import api from '../services/api';
+import { deleteProperty as deletePropertyRequest } from '../services/propertyService';
 import { useAuth } from './AuthContext';
 
 const PropertyContext = createContext(null);
@@ -31,24 +32,143 @@ export const PropertyProvider = ({ children }) => {
     const [propertiesLoading, setPropertiesLoading] = useState(true);
     const [propertiesError, setPropertiesError] = useState('');
 
-   
-const refreshProperties = useCallback(async () => {
-    const response = await api.get('/properties/my');
+    // REFRESH PROPERTIES
+    const refreshProperties = useCallback(async () => {
+        const response = await api.get('/properties/my');
 
-    if (!response.data.success) {
-        throw new Error(
-            response.data.message || 'Unable to load properties.'
+        if (!response.data.success) {
+            throw new Error(
+                response.data.message || 'Unable to load properties.'
+            );
+        }
+
+        const propertyList = response.data.properties || [];
+
+        setProperties(propertyList);
+
+        return propertyList;
+    }, []);
+
+    // SELECT PROPERTY
+    const selectProperty = useCallback((propertyId) => {
+        const propertyExists = properties.some(
+            (property) =>
+                String(property.propertyId) === String(propertyId)
         );
-    }
 
-    const propertyList = response.data.properties || [];
+        if (!propertyExists) return false;
 
-    setProperties(propertyList);
+        const id = String(propertyId);
 
-    return propertyList;
-}, []);
+        setSelectedPropertyId(id);
+        setPropertyHeader(id);
+        localStorage.setItem(STORAGE_KEY, id);
 
+        return true;
+    }, [properties]);
 
+    // CHANGE PROPERTY STATUS
+    const changePropertyStatus = useCallback(
+        async (propertyId, status) => {
+            if (!['active', 'inactive'].includes(status)) {
+                throw new Error('Invalid property status.');
+            }
+
+            const response = await api.patch(
+                `/properties/${propertyId}/status`,
+                { status },
+                {
+                    headers: {
+                        'x-property-id': propertyId,
+                    },
+                }
+            );
+
+            if (!response.data.success) {
+                throw new Error(
+                    response.data.message ||
+                    'Unable to update property status.'
+                );
+            }
+
+            const updatedProperties = await refreshProperties();
+
+            if (
+                String(selectedPropertyId) === String(propertyId) &&
+                status === 'inactive'
+            ) {
+                const nextActiveProperty = updatedProperties.find(
+                    (property) =>
+                        property.propertyStatus === 'active'
+                );
+
+                if (nextActiveProperty) {
+                    const nextId = String(nextActiveProperty.propertyId);
+
+                    setSelectedPropertyId(nextId);
+                    setPropertyHeader(nextId);
+                    localStorage.setItem(STORAGE_KEY, nextId);
+                } else {
+                    setSelectedPropertyId(null);
+                    setPropertyHeader(null);
+                    localStorage.removeItem(STORAGE_KEY);
+                }
+            }
+
+            return response.data;
+        },
+        [refreshProperties, selectedPropertyId]
+    );
+
+    // PERMANENTLY DELETE PROPERTY
+    const removePropertyPermanently = useCallback(
+        async (propertyId) => {
+            const response = await deletePropertyRequest(propertyId);
+
+            if (!response.success) {
+                throw new Error(
+                    response.message ||
+                    'Unable to permanently delete property.'
+                );
+            }
+
+            // Immediately remove the property from local state.
+            const remainingProperties = properties.filter(
+                (property) =>
+                    String(property.propertyId) !== String(propertyId)
+            );
+
+            setProperties(remainingProperties);
+
+            // If the deleted property was selected, choose another active one.
+            if (String(selectedPropertyId) === String(propertyId)) {
+                const nextProperty =
+                    remainingProperties.find(
+                        (property) =>
+                            property.propertyStatus === 'active'
+                    ) ||
+                    remainingProperties[0] ||
+                    null;
+
+                if (nextProperty) {
+                    const nextId = String(nextProperty.propertyId);
+
+                    setSelectedPropertyId(nextId);
+                    setPropertyHeader(nextId);
+                    localStorage.setItem(STORAGE_KEY, nextId);
+                } else {
+                    setSelectedPropertyId(null);
+                    setPropertyHeader(null);
+                    localStorage.removeItem(STORAGE_KEY);
+                }
+            }
+
+            return response;
+        },
+        [properties, selectedPropertyId]
+    );
+
+    // LOAD PROPERTIES
     useEffect(() => {
         if (authLoading) return;
 
@@ -75,30 +195,27 @@ const refreshProperties = useCallback(async () => {
 
                 if (cancelled) return;
 
-                setProperties(propertyList);
-
                 const savedId = localStorage.getItem(STORAGE_KEY);
 
-                const selectedProperty =
+                const selected =
                     propertyList.find(
                         (property) =>
-                            String(property.propertyId) === savedId
+                            String(property.propertyId) === savedId &&
+                            property.propertyStatus === 'active'
                     ) ||
                     propertyList.find(
-                        (property) => property.propertyStatus === 'active'
+                        (property) =>
+                            property.propertyStatus === 'active'
                     ) ||
                     propertyList[0] ||
                     null;
 
-                if (selectedProperty) {
-                    const propertyId = String(
-                        selectedProperty.propertyId
-                    );
+                if (selected) {
+                    const id = String(selected.propertyId);
 
-                    setSelectedPropertyId(propertyId);
-                    setPropertyHeader(propertyId);
-
-                    localStorage.setItem(STORAGE_KEY, propertyId);
+                    setSelectedPropertyId(id);
+                    setPropertyHeader(id);
+                    localStorage.setItem(STORAGE_KEY, id);
                 } else {
                     setSelectedPropertyId(null);
                     setPropertyHeader(null);
@@ -130,26 +247,7 @@ const refreshProperties = useCallback(async () => {
         };
     }, [isAuthenticated, authLoading, refreshProperties]);
 
-    const selectProperty = (propertyId) => {
-        const propertyExists = properties.some(
-            (property) =>
-                String(property.propertyId) === String(propertyId)
-        );
-
-        if (!propertyExists) {
-            return false;
-        }
-
-        const id = String(propertyId);
-
-        setSelectedPropertyId(id);
-        setPropertyHeader(id);
-
-        localStorage.setItem(STORAGE_KEY, id);
-
-        return true;
-    };
-
+    // SELECTED PROPERTY
     const selectedProperty =
         properties.find(
             (property) =>
@@ -161,8 +259,12 @@ const refreshProperties = useCallback(async () => {
         properties,
         selectedProperty,
         selectedPropertyId,
+
         selectProperty,
         refreshProperties,
+        changePropertyStatus,
+        removePropertyPermanently,
+
         propertiesLoading,
         propertiesError,
 

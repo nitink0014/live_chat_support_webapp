@@ -98,6 +98,48 @@ const getVisitorRoom = (
     `visitor:${organizationId}:${propertyId}:${visitorMongoId}`;
 
 // ==========================================
+// CHECK WHETHER SOCKET PROPERTY IS ACTIVE
+// ==========================================
+
+const isSocketPropertyActive = async (socket) => {
+    const property = await Property.findOne({
+        _id: socket.data.propertyId,
+        organization: socket.data.organizationId,
+        status: 'active',
+        isDeleted: { $ne: true },
+    }).select('_id');
+
+    if (!property) {
+        return false;
+    }
+
+    const organization = await Organization.findOne({
+        _id: socket.data.organizationId,
+        status: 'active',
+    }).select('_id');
+
+    if (!organization) {
+        return false;
+    }
+
+    // Visitors must also have an enabled widget.
+    if (socket.data.role === 'visitor') {
+        const widget = await Widget.findOne({
+            _id: socket.data.widgetId,
+            property: socket.data.propertyId,
+            organization: socket.data.organizationId,
+            isEnabled: true,
+        }).select('_id');
+
+        if (!widget) {
+            return false;
+        }
+    }
+
+    return true;
+};
+
+// ==========================================
 // DISCONNECT ALL SOCKETS OF AN AGENT
 // ==========================================
 
@@ -117,6 +159,50 @@ export const disconnectAgentSockets = (userId) => {
     console.log(
         `All Socket.IO connections disconnected for agent: ${userId}`
     );
+};
+
+// ==========================================
+// DISCONNECT ALL SOCKETS OF A PROPERTY
+// ==========================================
+
+export const disconnectPropertySockets = async (
+    organizationId,
+    propertyId
+) => {
+    if (!ioInstance || !organizationId || !propertyId) {
+        console.warn(
+            'Socket server is not initialized or property details are missing.'
+        );
+
+        return;
+    }
+
+    try {
+        const sockets = await ioInstance.fetchSockets();
+
+        const matchingSockets = sockets.filter((socket) => {
+            return (
+                socket.data.organizationId?.toString() ===
+                    organizationId.toString() &&
+                socket.data.propertyId?.toString() ===
+                    propertyId.toString()
+            );
+        });
+
+        for (const socket of matchingSockets) {
+            socket.disconnect(true);
+        }
+
+        console.log(
+            `Disconnected ${matchingSockets.length} sockets for property: ${propertyId}`
+        );
+
+    } catch (error) {
+        console.error(
+            'Property socket disconnection error:',
+            error.message
+        );
+    }
 };
 
 // ==========================================
@@ -164,13 +250,17 @@ const authenticateAgent = async (socket) => {
         throw new Error('A valid property ID is required.');
     }
 
+    // Deleted and inactive properties are blocked.
     const property = await Property.findOne({
         _id: propertyId,
         status: 'active',
+        isDeleted: { $ne: true },
     });
 
     if (!property) {
-        throw new Error('Property not found or inactive.');
+        throw new Error(
+            'Property not found, inactive, or deleted.'
+        );
     }
 
     const organization = await Organization.findOne({
@@ -230,14 +320,18 @@ const authenticateVisitor = async (socket) => {
         throw new Error('Invalid or disabled widget.');
     }
 
+    // Deleted and inactive properties are blocked.
     const property = await Property.findOne({
         _id: widget.property,
         organization: widget.organization,
         status: 'active',
+        isDeleted: { $ne: true },
     });
 
     if (!property) {
-        throw new Error('Property not found or inactive.');
+        throw new Error(
+            'Property not found, inactive, or deleted.'
+        );
     }
 
     const organization = await Organization.findOne({
@@ -291,6 +385,15 @@ const authenticateVisitor = async (socket) => {
 const joinConversation = async (socket, conversationId) => {
     if (!conversationId || !/^[a-f\d]{24}$/i.test(conversationId)) {
         throw new Error('A valid conversation ID is required.');
+    }
+
+    // Recheck property and widget before joining.
+    const propertyActive = await isSocketPropertyActive(socket);
+
+    if (!propertyActive) {
+        throw new Error(
+            'This website or widget is inactive or deleted.'
+        );
     }
 
     const conversation = await Conversation.findOne({
@@ -484,6 +587,15 @@ const handleSendMessage = async (
             );
         }
 
+        // Recheck property, organization and visitor widget.
+        const propertyActive = await isSocketPropertyActive(socket);
+
+        if (!propertyActive) {
+            throw new Error(
+                'This website or widget is inactive or deleted. Messages cannot be sent.'
+            );
+        }
+
         const conversationFilter = {
             _id: conversationId,
             organization: socket.data.organizationId,
@@ -538,7 +650,7 @@ const handleSendMessage = async (
                 ? socket.data.userId
                 : null;
 
-        // Save message
+        // Save message.
         const message = await Message.create({
             organization: socket.data.organizationId,
             property: socket.data.propertyId,
@@ -550,7 +662,7 @@ const handleSendMessage = async (
             status: 'sent',
         });
 
-        // Update conversation
+        // Update conversation.
         conversation.lastMessage = cleanContent;
         conversation.lastMessageSenderType = senderType;
         conversation.lastMessageAt = new Date();
@@ -590,9 +702,6 @@ const handleSendMessage = async (
         // ==================================
 
         if (assignedAgentRoom) {
-            // Assigned conversation:
-            // Deliver to visitor and assigned agent.
-
             io.to(visitorRoom)
                 .to(assignedAgentRoom)
                 .emit('message:new', messageData);
@@ -602,9 +711,6 @@ const handleSendMessage = async (
                 .emit('conversation:updated', updateData);
 
         } else {
-            // Unassigned conversation:
-            // Deliver to visitor and connected property agents.
-
             if (senderType === 'visitor') {
                 io.to(visitorRoom).emit(
                     'message:new',
@@ -732,6 +838,12 @@ const handleTyping = async (
             return;
         }
 
+        // Do not allow typing events for deleted properties
+        // or disabled visitor widgets.
+        const propertyActive = await isSocketPropertyActive(socket);
+
+        if (!propertyActive) return;
+
         const conversation = await Conversation.findOne({
             _id: conversationId,
             organization: socket.data.organizationId,
@@ -808,6 +920,14 @@ const setVisitorOnline = async (
     socket
 ) => {
     if (socket.data.role !== 'visitor') return;
+
+    const propertyActive = await isSocketPropertyActive(socket);
+
+    if (!propertyActive) {
+        throw new Error(
+            'Website property or widget is inactive or deleted.'
+        );
+    }
 
     const visitorRoom = getVisitorRoom(
         socket.data.organizationId,

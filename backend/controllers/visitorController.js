@@ -6,12 +6,18 @@ import Organization from '../models/Organization.js';
 
 import { isAllowedWidgetOrigin } from '../utils/widgetOrigin.js';
 
-// Shared validation for public widget requests
+// ==========================================
+// SHARED VALIDATION FOR PUBLIC WIDGET REQUESTS
+// ==========================================
+
 const getActiveWidgetContext = async (req) => {
     const { publicKey } = req.body;
 
     if (!publicKey || typeof publicKey !== 'string') {
-        return { error: 'Widget public key is required.' };
+        return {
+            error: 'Widget public key is required.',
+            status: 400,
+        };
     }
 
     const widget = await Widget.findOne({
@@ -26,15 +32,17 @@ const getActiveWidgetContext = async (req) => {
         };
     }
 
+    // Reject inactive and deleted properties.
     const property = await Property.findOne({
         _id: widget.property,
         organization: widget.organization,
         status: 'active',
+        isDeleted: { $ne: true },
     });
 
     if (!property) {
         return {
-            error: 'Website property is unavailable.',
+            error: 'Website property is inactive or deleted.',
             status: 404,
         };
     }
@@ -51,7 +59,6 @@ const getActiveWidgetContext = async (req) => {
         };
     }
 
-    // Validate customer website domain using shared utility
     const isAllowed = isAllowedWidgetOrigin(
         req.get('origin'),
         property.allowedDomains
@@ -64,10 +71,17 @@ const getActiveWidgetContext = async (req) => {
         };
     }
 
-    return { widget, property };
+    return {
+        widget,
+        property,
+        organization,
+    };
 };
 
-// 1. Track a new visitor or update an existing visitor
+// ==========================================
+// 1. TRACK A NEW VISITOR OR UPDATE EXISTING
+// ==========================================
+
 export const trackVisitor = async (req, res) => {
     try {
         const {
@@ -125,12 +139,15 @@ export const trackVisitor = async (req, res) => {
 
         const visitor = await Visitor.findOneAndUpdate(
             {
+                organization: widget.organization,
                 property: property._id,
+                widget: widget._id,
                 visitorId: visitorId.trim(),
             },
             {
                 $set: {
                     organization: widget.organization,
+                    property: property._id,
                     widget: widget._id,
                     browserId: browserId.trim(),
                     currentPage: currentPage || null,
@@ -170,6 +187,7 @@ export const trackVisitor = async (req, res) => {
                 lastSeen: visitor.lastSeen,
             },
         });
+
     } catch (error) {
         console.error('Track visitor error:', error);
 
@@ -180,12 +198,24 @@ export const trackVisitor = async (req, res) => {
     }
 };
 
-// 2. Save visitor name and email
+// ==========================================
+// 2. SAVE VISITOR NAME AND EMAIL
+// ==========================================
+
 export const identifyVisitor = async (req, res) => {
     try {
-        const { publicKey, visitorId, name, email } = req.body;
+        const {
+            publicKey,
+            visitorId,
+            name,
+            email,
+        } = req.body;
 
-        if (!visitorId || typeof visitorId !== 'string') {
+        if (
+            !visitorId ||
+            typeof visitorId !== 'string' ||
+            !visitorId.trim()
+        ) {
             return res.status(400).json({
                 success: false,
                 message: 'Visitor ID is required.',
@@ -268,6 +298,7 @@ export const identifyVisitor = async (req, res) => {
                 email: visitor.email,
             },
         });
+
     } catch (error) {
         console.error('Identify visitor error:', error);
 
@@ -278,7 +309,10 @@ export const identifyVisitor = async (req, res) => {
     }
 };
 
-// 3. Get all visitors for the selected property
+// ==========================================
+// 3. GET ALL VISITORS FOR SELECTED PROPERTY
+// ==========================================
+
 export const getVisitors = async (req, res) => {
     try {
         if (!req.membership.permissions.manageConversations) {
@@ -300,6 +334,7 @@ export const getVisitors = async (req, res) => {
             count: visitors.length,
             visitors,
         });
+
     } catch (error) {
         console.error('Get visitors error:', error);
 
@@ -310,7 +345,10 @@ export const getVisitors = async (req, res) => {
     }
 };
 
-// 4. Get details of one visitor
+// ==========================================
+// 4. GET DETAILS OF ONE VISITOR
+// ==========================================
+
 export const getVisitorDetails = async (req, res) => {
     try {
         if (!req.membership.permissions.manageConversations) {
@@ -339,6 +377,7 @@ export const getVisitorDetails = async (req, res) => {
             success: true,
             visitor,
         });
+
     } catch (error) {
         console.error('Get visitor details error:', error);
 

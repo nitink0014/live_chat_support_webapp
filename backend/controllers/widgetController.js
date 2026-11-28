@@ -6,13 +6,22 @@ import Property from '../models/Property.js';
 
 import { isAllowedWidgetOrigin } from '../utils/widgetOrigin.js';
 
-// Create a widget for a property
+// ==========================================
+// CREATE A WIDGET FOR A PROPERTY
+// ==========================================
+
 export const createWidget = async (req, res) => {
     try {
         const { name } = req.body;
         const property = req.property;
 
-        // Check permission
+        if (property.isDeleted || property.status !== 'active') {
+            return res.status(403).json({
+                success: false,
+                message: 'Cannot create a widget for an inactive or deleted website.',
+            });
+        }
+
         if (!req.membership.permissions.manageWidget) {
             return res.status(403).json({
                 success: false,
@@ -20,7 +29,6 @@ export const createWidget = async (req, res) => {
             });
         }
 
-        // Check whether a widget already exists
         const existingWidget = await Widget.findOne({
             organization: req.organizationId,
             property: property._id,
@@ -33,7 +41,6 @@ export const createWidget = async (req, res) => {
             });
         }
 
-        // Generate a unique public key
         const publicKey = `cs_${crypto.randomBytes(24).toString('hex')}`;
 
         const widget = await Widget.create({
@@ -65,9 +72,20 @@ export const createWidget = async (req, res) => {
     }
 };
 
-// Get widget for the selected property
+
+// ==========================================
+// GET WIDGET FOR SELECTED PROPERTY
+// ==========================================
+
 export const getWidget = async (req, res) => {
     try {
+        if (req.property.isDeleted) {
+            return res.status(404).json({
+                success: false,
+                message: 'Property has been deleted.',
+            });
+        }
+
         const widget = await Widget.findOne({
             organization: req.organizationId,
             property: req.propertyId,
@@ -94,10 +112,21 @@ export const getWidget = async (req, res) => {
     }
 };
 
-// Update widget settings
+
+// ==========================================
+// UPDATE WIDGET SETTINGS
+// ==========================================
+
 export const updateWidget = async (req, res) => {
     try {
         const { name, appearance } = req.body;
+
+        if (req.property.isDeleted || req.property.status !== 'active') {
+            return res.status(403).json({
+                success: false,
+                message: 'Cannot update a widget for an inactive or deleted website.',
+            });
+        }
 
         if (!req.membership.permissions.manageWidget) {
             return res.status(403).json({
@@ -218,15 +247,19 @@ export const updateWidget = async (req, res) => {
     }
 };
 
-// Enable or disable widget
+
+// ==========================================
+// ENABLE / DISABLE WIDGET
+// ==========================================
+
 export const updateWidgetStatus = async (req, res) => {
     try {
         const { isEnabled } = req.body;
 
-        if (!req.membership.permissions.manageWidget) {
+        if (req.property.isDeleted) {
             return res.status(403).json({
                 success: false,
-                message: 'You do not have permission to manage widgets.',
+                message: 'Cannot change the status of a deleted website widget.',
             });
         }
 
@@ -234,6 +267,20 @@ export const updateWidgetStatus = async (req, res) => {
             return res.status(400).json({
                 success: false,
                 message: 'isEnabled must be true or false.',
+            });
+        }
+
+        if (isEnabled && req.property.status !== 'active') {
+            return res.status(403).json({
+                success: false,
+                message: 'Activate the website before enabling its widget.',
+            });
+        }
+
+        if (!req.membership.permissions.manageWidget) {
+            return res.status(403).json({
+                success: false,
+                message: 'You do not have permission to manage widgets.',
             });
         }
 
@@ -267,7 +314,11 @@ export const updateWidgetStatus = async (req, res) => {
     }
 };
 
-// Public endpoint: Get widget configuration using public key
+
+// ==========================================
+// PUBLIC: GET WIDGET CONFIGURATION
+// ==========================================
+
 export const getPublicWidget = async (req, res) => {
     try {
         const { publicKey } = req.params;
@@ -295,12 +346,13 @@ export const getPublicWidget = async (req, res) => {
             _id: widget.property,
             organization: widget.organization,
             status: 'active',
+            isDeleted: { $ne: true },
         }).lean();
 
         if (!property) {
             return res.status(404).json({
                 success: false,
-                message: 'Website property is unavailable.',
+                message: 'Website property is inactive or deleted.',
             });
         }
 

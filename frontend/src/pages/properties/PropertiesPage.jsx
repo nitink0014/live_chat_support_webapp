@@ -34,6 +34,8 @@ const PropertiesPage = () => {
     const {
         properties,
         refreshProperties,
+        changePropertyStatus,
+        removePropertyPermanently,
         propertiesLoading,
         propertiesError,
         organizationId,
@@ -41,6 +43,16 @@ const PropertiesPage = () => {
     } = useProperty();
 
     const [search, setSearch] = useState('');
+
+    // Property status
+    const [updatingPropertyId, setUpdatingPropertyId] = useState(null);
+    const [statusMessage, setStatusMessage] = useState('');
+    const [statusError, setStatusError] = useState('');
+
+    // Permanent deletion
+    const [deletingPropertyId, setDeletingPropertyId] = useState(null);
+    const [deleteMessage, setDeleteMessage] = useState('');
+    const [deleteError, setDeleteError] = useState('');
 
     // Domain modal
     const [domainModalOpen, setDomainModalOpen] = useState(false);
@@ -77,7 +89,12 @@ const PropertiesPage = () => {
     const canManageSettings = (property) =>
         Boolean(property?.permissions?.manageSettings);
 
-    const canCreateProperty = role === 'admin' && Boolean(organizationId);
+    const canCreateProperty =
+        role === 'admin' && Boolean(organizationId);
+
+    // -----------------------------------------
+    // FILTER PROPERTIES
+    // -----------------------------------------
 
     const filteredProperties = useMemo(() => {
         return properties.filter((property) => {
@@ -93,6 +110,10 @@ const PropertiesPage = () => {
         });
     }, [properties, search]);
 
+    // -----------------------------------------
+    // STATISTICS
+    // -----------------------------------------
+
     const activeCount = properties.filter(
         (property) => property.propertyStatus === 'active'
     ).length;
@@ -102,6 +123,141 @@ const PropertiesPage = () => {
             property.propertyStatus === 'active' &&
             property.websiteUrl
     ).length;
+
+    // -----------------------------------------
+    // PROPERTY STATUS
+    // -----------------------------------------
+
+    const handlePropertyStatusChange = async (property) => {
+        if (property.isDeleted) {
+            setStatusError(
+                'Deleted properties cannot be reactivated.'
+            );
+            return;
+        }
+
+        const newStatus =
+            property.propertyStatus === 'active'
+                ? 'inactive'
+                : 'active';
+
+        const action =
+            newStatus === 'inactive'
+                ? 'deactivate'
+                : 'reactivate';
+
+        const confirmed = window.confirm(
+            `Are you sure you want to ${action} "${property.propertyName}"?`
+        );
+
+        if (!confirmed) return;
+
+        try {
+            setUpdatingPropertyId(property.propertyId);
+            setStatusError('');
+            setStatusMessage('');
+
+            await changePropertyStatus(
+                property.propertyId,
+                newStatus
+            );
+
+            setStatusMessage(
+                newStatus === 'inactive'
+                    ? `${property.propertyName} has been deactivated successfully.`
+                    : `${property.propertyName} has been reactivated successfully.`
+            );
+        } catch (error) {
+            console.error('Property status update error:', error);
+
+            setStatusError(
+                error.response?.data?.message ||
+                error.message ||
+                'Unable to update property status.'
+            );
+        } finally {
+            setUpdatingPropertyId(null);
+        }
+    };
+
+    // -----------------------------------------
+    // PERMANENT PROPERTY DELETION
+    // -----------------------------------------
+
+    const handleDeleteProperty = async (property) => {
+        if (property.role !== 'admin') {
+            setDeleteError(
+                'Only property admins can permanently delete a website.'
+            );
+            return;
+        }
+
+        const confirmed = window.confirm(
+            `WARNING: Permanently delete "${property.propertyName}"?\n\n` +
+            'The following data will be permanently deleted:\n\n' +
+            '1. Property\n' +
+            '2. Widget and public key\n' +
+            '3. All visitors\n' +
+            '4. All conversations\n' +
+            '5. All messages\n' +
+            '6. Property memberships\n\n' +
+            'Agent accounts and the organization will NOT be deleted.\n\n' +
+            'This action cannot be undone.'
+        );
+
+        if (!confirmed) return;
+
+        try {
+            setDeletingPropertyId(property.propertyId);
+
+            setDeleteError('');
+            setDeleteMessage('');
+
+            setStatusError('');
+            setStatusMessage('');
+
+            // Call permanent deletion from PropertyContext.
+            await removePropertyPermanently(property.propertyId);
+
+            setDeleteMessage(
+                `${property.propertyName} and its associated data have been permanently deleted.`
+            );
+
+            // Close the domain modal if it belongs to this property.
+            if (
+                selectedPropertyForDomains &&
+                String(selectedPropertyForDomains.propertyId) ===
+                    String(property.propertyId)
+            ) {
+                setDomainModalOpen(false);
+                setSelectedPropertyForDomains(null);
+                setDomains([]);
+                setDomainInput('');
+            }
+
+            // Close the installation modal if it belongs to this property.
+            if (scriptPropertyName === property.propertyName) {
+                setScriptModalOpen(false);
+                setInstallationScript('');
+                setScriptError('');
+                setScriptCopied(false);
+            }
+
+        } catch (error) {
+            console.error(
+                'Permanent property deletion error:',
+                error
+            );
+
+            setDeleteError(
+                error.response?.data?.message ||
+                error.message ||
+                'Unable to permanently delete this property.'
+            );
+        } finally {
+            setDeletingPropertyId(null);
+        }
+    };
 
     // -----------------------------------------
     // WIDGET PRODUCTION CONFIGURATION
@@ -207,7 +363,9 @@ const PropertiesPage = () => {
             const normalizedDomain = normalizeDomain(domainInput);
 
             if (domains.includes(normalizedDomain)) {
-                setDomainError('This domain has already been added.');
+                setDomainError(
+                    'This domain has already been added.'
+                );
                 return;
             }
 
@@ -231,7 +389,9 @@ const PropertiesPage = () => {
         }
 
         setDomains((previous) =>
-            previous.filter((domain) => domain !== domainToRemove)
+            previous.filter(
+                (domain) => domain !== domainToRemove
+            )
         );
 
         setDomainError('');
@@ -241,7 +401,9 @@ const PropertiesPage = () => {
         if (!selectedPropertyForDomains) return;
 
         if (domains.length === 0) {
-            setDomainError('At least one allowed domain is required.');
+            setDomainError(
+                'At least one allowed domain is required.'
+            );
             return;
         }
 
@@ -257,7 +419,9 @@ const PropertiesPage = () => {
 
             await refreshProperties();
 
-            setDomainSuccess('Allowed domains updated successfully.');
+            setDomainSuccess(
+                'Allowed domains updated successfully.'
+            );
         } catch (error) {
             setDomainError(
                 error.response?.data?.message ||
@@ -291,7 +455,10 @@ const PropertiesPage = () => {
             try {
                 widgetData = await getWidget(property.propertyId);
             } catch (error) {
-                if (error.response?.status !== 404 || !allowCreate) {
+                if (
+                    error.response?.status !== 404 ||
+                    !allowCreate
+                ) {
                     throw error;
                 }
 
@@ -314,12 +481,15 @@ const PropertiesPage = () => {
                 );
             }
 
-            // Generate production installation script.
             const script = buildInstallationScript(publicKey);
 
             setInstallationScript(script);
+
         } catch (error) {
-            console.error('Widget installation script error:', error);
+            console.error(
+                'Widget installation script error:',
+                error
+            );
 
             setScriptError(
                 error.response?.data?.message ||
@@ -333,7 +503,9 @@ const PropertiesPage = () => {
 
     const handleCopyScript = async () => {
         try {
-            await navigator.clipboard.writeText(installationScript);
+            await navigator.clipboard.writeText(
+                installationScript
+            );
 
             setScriptCopied(true);
 
@@ -414,7 +586,10 @@ const PropertiesPage = () => {
             };
 
             // Step 5: Automatically create widget and show script.
-            await openInstallationScript(propertyForScript, true);
+            await openInstallationScript(
+                propertyForScript,
+                true
+            );
 
         } catch (error) {
             console.error('Create property error:', error);
@@ -440,6 +615,10 @@ const PropertiesPage = () => {
 
         setCreatingWidgetFor(null);
     };
+
+    // -----------------------------------------
+    // LOADING STATE
+    // -----------------------------------------
 
     if (propertiesLoading) {
         return (
@@ -481,9 +660,34 @@ const PropertiesPage = () => {
                 )}
             </div>
 
+            {/* ERROR MESSAGES */}
             {propertiesError && (
                 <div className="rounded-lg border border-red-200 bg-red-50 p-4 text-sm text-red-700">
                     {propertiesError}
+                </div>
+            )}
+
+            {statusMessage && (
+                <div className="rounded-lg border border-emerald-200 bg-emerald-50 p-4 text-sm text-emerald-700">
+                    {statusMessage}
+                </div>
+            )}
+
+            {statusError && (
+                <div className="rounded-lg border border-red-200 bg-red-50 p-4 text-sm text-red-700">
+                    {statusError}
+                </div>
+            )}
+
+            {deleteMessage && (
+                <div className="rounded-lg border border-emerald-200 bg-emerald-50 p-4 text-sm text-emerald-700">
+                    {deleteMessage}
+                </div>
+            )}
+
+            {deleteError && (
+                <div className="rounded-lg border border-red-200 bg-red-50 p-4 text-sm text-red-700">
+                    {deleteError}
                 </div>
             )}
 
@@ -537,7 +741,10 @@ const PropertiesPage = () => {
                     </div>
 
                     <div className="flex items-center gap-2 rounded-lg border border-slate-200 px-3 py-2">
-                        <Search size={16} className="text-slate-400" />
+                        <Search
+                            size={16}
+                            className="text-slate-400"
+                        />
 
                         <input
                             value={search}
@@ -555,6 +762,15 @@ const PropertiesPage = () => {
                     {filteredProperties.map((property) => {
                         const active =
                             property.propertyStatus === 'active';
+
+                        const isDeleted =
+                            property.isDeleted === true;
+
+                        const isUpdating =
+                            updatingPropertyId === property.propertyId;
+
+                        const isDeleting =
+                            deletingPropertyId === property.propertyId;
 
                         return (
                             <div
@@ -589,6 +805,8 @@ const PropertiesPage = () => {
                                 </div>
 
                                 <div className="flex flex-wrap items-center gap-2">
+
+                                    {/* STATUS */}
                                     <span
                                         className={`mr-2 flex items-center gap-1.5 text-xs font-medium ${
                                             active
@@ -596,22 +814,34 @@ const PropertiesPage = () => {
                                                 : 'text-slate-400'
                                         }`}
                                     >
-                                        <Circle size={7} fill="currentColor" />
-                                        {property.propertyStatus}
+                                        <Circle
+                                            size={7}
+                                            fill="currentColor"
+                                        />
+
+                                        {isDeleted
+                                            ? 'Deleted'
+                                            : property.propertyStatus}
                                     </span>
 
+                                    {/* INSTALLATION SCRIPT */}
                                     <button
                                         onClick={() =>
                                             handleGetExistingScript(property)
                                         }
                                         disabled={
                                             creatingWidgetFor === property.propertyId ||
-                                            !active
+                                            !active ||
+                                            isDeleted ||
+                                            isDeleting
                                         }
                                         className="flex items-center gap-2 rounded-lg bg-indigo-600 px-3 py-2 text-xs font-semibold text-white hover:bg-indigo-700 disabled:cursor-not-allowed disabled:opacity-50"
                                     >
                                         {creatingWidgetFor === property.propertyId ? (
-                                            <Loader2 size={14} className="animate-spin" />
+                                            <Loader2
+                                                size={14}
+                                                className="animate-spin"
+                                            />
                                         ) : (
                                             <Code size={14} />
                                         )}
@@ -619,19 +849,80 @@ const PropertiesPage = () => {
                                         Installation Script
                                     </button>
 
+                                    {/* ALLOWED DOMAINS */}
                                     <button
                                         onClick={() =>
                                             openDomainModal(property)
                                         }
-                                        className="flex items-center gap-2 rounded-lg border border-slate-200 px-3 py-2 text-xs font-semibold text-slate-600 hover:bg-slate-100"
+                                        disabled={isDeleted || isDeleting}
+                                        className="flex items-center gap-2 rounded-lg border border-slate-200 px-3 py-2 text-xs font-semibold text-slate-600 hover:bg-slate-100 disabled:cursor-not-allowed disabled:opacity-50"
                                     >
                                         <ShieldCheck size={15} />
+
                                         Allowed Domains
 
                                         {canManageSettings(property) && (
                                             <Pencil size={12} />
                                         )}
                                     </button>
+
+                                    {/* DEACTIVATE / REACTIVATE */}
+                                    {property.role === 'admin' && !isDeleted && (
+                                        <button
+                                            onClick={() =>
+                                                handlePropertyStatusChange(property)
+                                            }
+                                            disabled={isUpdating || isDeleting}
+                                            className={`flex items-center gap-2 rounded-lg border px-3 py-2 text-xs font-semibold transition disabled:cursor-not-allowed disabled:opacity-50 ${
+                                                active
+                                                    ? 'border-red-200 text-red-600 hover:bg-red-50'
+                                                    : 'border-emerald-200 text-emerald-600 hover:bg-emerald-50'
+                                            }`}
+                                        >
+                                            {isUpdating ? (
+                                                <Loader2
+                                                    size={14}
+                                                    className="animate-spin"
+                                                />
+                                            ) : (
+                                                <RefreshCw size={14} />
+                                            )}
+
+                                            {isUpdating
+                                                ? 'Updating...'
+                                                : active
+                                                    ? 'Deactivate'
+                                                    : 'Reactivate'}
+                                        </button>
+                                    )}
+
+                                    {/* PERMANENT DELETE */}
+                                    {property.role === 'admin' && (
+                                        <button
+                                            onClick={() =>
+                                                handleDeleteProperty(property)
+                                            }
+                                            disabled={
+                                                isDeleting ||
+                                                isUpdating ||
+                                                deletingPropertyId !== null
+                                            }
+                                            className="flex items-center gap-2 rounded-lg border border-red-200 px-3 py-2 text-xs font-semibold text-red-600 transition hover:bg-red-50 disabled:cursor-not-allowed disabled:opacity-50"
+                                        >
+                                            {isDeleting ? (
+                                                <Loader2
+                                                    size={14}
+                                                    className="animate-spin"
+                                                />
+                                            ) : (
+                                                <Trash2 size={14} />
+                                            )}
+
+                                            {isDeleting
+                                                ? 'Deleting...'
+                                                : 'Delete Website'}
+                                        </button>
+                                    )}
                                 </div>
                             </div>
                         );
@@ -785,7 +1076,10 @@ const PropertiesPage = () => {
                                         className="flex items-center gap-2 rounded-lg bg-indigo-600 px-4 py-2 text-sm font-semibold text-white hover:bg-indigo-700 disabled:opacity-60"
                                     >
                                         {savingDomains && (
-                                            <Loader2 size={15} className="animate-spin" />
+                                            <Loader2
+                                                size={15}
+                                                className="animate-spin"
+                                            />
                                         )}
 
                                         Save Changes
@@ -880,7 +1174,10 @@ const PropertiesPage = () => {
                                 className="flex items-center gap-2 rounded-lg bg-indigo-600 px-4 py-2 text-sm font-semibold text-white hover:bg-indigo-700 disabled:opacity-60"
                             >
                                 {savingProperty && (
-                                    <Loader2 size={15} className="animate-spin" />
+                                    <Loader2
+                                        size={15}
+                                        className="animate-spin"
+                                    />
                                 )}
 
                                 {savingProperty
@@ -1002,10 +1299,22 @@ const PropertiesPage = () => {
                                         </p>
 
                                         <ol className="mt-2 list-inside list-decimal space-y-2 text-xs leading-5 text-slate-500">
-                                            <li>Copy the installation script above.</li>
-                                            <li>Open your website's HTML file.</li>
-                                            <li>Paste the code before the closing <code className="rounded bg-slate-100 px-1 py-0.5 text-slate-700">&lt;/body&gt;</code> tag.</li>
-                                            <li>Save and publish your website.</li>
+                                            <li>
+                                                Copy the installation script above.
+                                            </li>
+                                            <li>
+                                                Open your website's HTML file.
+                                            </li>
+                                            <li>
+                                                Paste the code before the closing{' '}
+                                                <code className="rounded bg-slate-100 px-1 py-0.5 text-slate-700">
+                                                    &lt;/body&gt;
+                                                </code>{' '}
+                                                tag.
+                                            </li>
+                                            <li>
+                                                Save and publish your website.
+                                            </li>
                                         </ol>
                                     </div>
                                 </>
@@ -1020,7 +1329,10 @@ const PropertiesPage = () => {
                                         );
 
                                         if (property) {
-                                            openInstallationScript(property, true);
+                                            openInstallationScript(
+                                                property,
+                                                true
+                                            );
                                         }
                                     }}
                                     className="flex items-center gap-2 rounded-lg border border-slate-200 px-4 py-2 text-sm font-medium text-slate-600 hover:bg-slate-50"

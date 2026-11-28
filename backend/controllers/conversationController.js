@@ -58,15 +58,17 @@ const getActiveWidgetContext = async (req) => {
         };
     }
 
+    // Reject inactive and deleted properties.
     const property = await Property.findOne({
         _id: widget.property,
         organization: widget.organization,
         status: 'active',
+        isDeleted: { $ne: true },
     });
 
     if (!property) {
         return {
-            error: 'Website property is unavailable.',
+            error: 'Website property is inactive or deleted.',
             status: 404,
         };
     }
@@ -83,7 +85,6 @@ const getActiveWidgetContext = async (req) => {
         };
     }
 
-    // Validate customer website domain using shared utility
     const isAllowed = isAllowedWidgetOrigin(
         req.get('origin'),
         property.allowedDomains
@@ -96,7 +97,11 @@ const getActiveWidgetContext = async (req) => {
         };
     }
 
-    return { widget, property };
+    return {
+        widget,
+        property,
+        organization,
+    };
 };
 
 // ==========================================
@@ -107,7 +112,11 @@ export const createOrGetConversation = async (req, res) => {
     try {
         const { visitorId } = req.body;
 
-        if (!visitorId || typeof visitorId !== 'string') {
+        if (
+            !visitorId ||
+            typeof visitorId !== 'string' ||
+            !visitorId.trim()
+        ) {
             return res.status(400).json({
                 success: false,
                 message: 'Visitor ID is required.',
@@ -139,7 +148,7 @@ export const createOrGetConversation = async (req, res) => {
             });
         }
 
-        // Find existing open conversation
+        // Find existing open conversation.
         const existingConversation = await Conversation.findOne({
             organization: widget.organization,
             property: property._id,
@@ -156,7 +165,7 @@ export const createOrGetConversation = async (req, res) => {
             });
         }
 
-        // Create new conversation
+        // Create new conversation.
         const conversation = await Conversation.create({
             organization: widget.organization,
             property: property._id,
@@ -175,7 +184,7 @@ export const createOrGetConversation = async (req, res) => {
         });
 
     } catch (error) {
-        // Recover if another request creates the conversation simultaneously
+        // Recover if another request creates the conversation simultaneously.
         if (error.code === 11000) {
             try {
                 const { visitorId } = req.body;
@@ -215,6 +224,7 @@ export const createOrGetConversation = async (req, res) => {
                         });
                     }
                 }
+
             } catch (duplicateError) {
                 console.error(
                     'Duplicate conversation recovery error:',
@@ -259,7 +269,6 @@ export const getPropertyConversations = async (req, res) => {
             property: req.propertyId,
         };
 
-        // Filter by conversation status
         if (req.query.status) {
             if (!['open', 'closed'].includes(req.query.status)) {
                 return res.status(400).json({
@@ -408,9 +417,7 @@ export const assignConversation = async (req, res) => {
             });
         }
 
-        // Atomic assignment:
-        // Agents can claim only unassigned conversations.
-        // Admins can assign or reassign conversations.
+        // Atomic assignment.
         const filter = {
             _id: conversationId,
             organization: req.organizationId,
@@ -446,7 +453,6 @@ export const assignConversation = async (req, res) => {
             });
         }
 
-        // Broadcast to all agents and admins in this property.
         broadcastAssignmentUpdate(
             req,
             updatedConversation,
@@ -534,7 +540,6 @@ export const unassignConversation = async (req, res) => {
             });
         }
 
-        // Broadcast to all agents and admins in this property.
         broadcastAssignmentUpdate(
             req,
             updatedConversation,

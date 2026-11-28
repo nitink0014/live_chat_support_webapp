@@ -4,8 +4,19 @@ import mongoose from 'mongoose';
 import PropertyMember from '../models/PropertyMember.js';
 import Property from '../models/Property.js';
 import Organization from '../models/Organization.js';
+import Widget from '../models/Widget.js';
+import Visitor from '../models/Visitor.js';
+import Conversation from '../models/Conversation.js';
+import Message from '../models/Message.js';
 
+import {
+    disconnectPropertySockets,
+} from '../sockets/socketServer.js';
+
+// ==========================================
 // GET MY PROPERTIES
+// ==========================================
+
 export const getMyProperties = async (req, res) => {
     try {
         const memberships = await PropertyMember.find({
@@ -18,7 +29,7 @@ export const getMyProperties = async (req, res) => {
             })
             .populate({
                 path: 'property',
-                select: 'name websiteUrl allowedDomains status timezone organization',
+                select: 'name websiteUrl allowedDomains status timezone organization isDeleted',
             })
             .sort({ createdAt: -1 });
 
@@ -26,7 +37,8 @@ export const getMyProperties = async (req, res) => {
             .filter(
                 (membership) =>
                     membership.property &&
-                    membership.organization
+                    membership.organization &&
+                    !membership.property.isDeleted
             )
             .map((membership) => ({
                 propertyId: membership.property._id,
@@ -59,8 +71,10 @@ export const getMyProperties = async (req, res) => {
     }
 };
 
-
+// ==========================================
 // CREATE PROPERTY
+// ==========================================
+
 export const createProperty = async (req, res) => {
     try {
         const { organizationId } = req.params;
@@ -179,8 +193,10 @@ export const createProperty = async (req, res) => {
     }
 };
 
-
+// ==========================================
 // UPDATE PROPERTY
+// ==========================================
+
 export const updateProperty = async (req, res) => {
     try {
         const { propertyId } = req.params;
@@ -192,7 +208,10 @@ export const updateProperty = async (req, res) => {
             allowedDomains,
         } = req.body;
 
-        if (propertyId !== req.propertyId.toString()) {
+        if (
+            !req.propertyId ||
+            propertyId !== req.propertyId.toString()
+        ) {
             return res.status(403).json({
                 success: false,
                 message: 'Property access mismatch.',
@@ -268,7 +287,6 @@ export const updateProperty = async (req, res) => {
             updates.timezone = timezone;
         }
 
-        // Validate and normalize allowed domains
         if (allowedDomains !== undefined) {
             if (
                 !Array.isArray(allowedDomains) ||
@@ -338,6 +356,7 @@ export const updateProperty = async (req, res) => {
             {
                 _id: req.propertyId,
                 organization: req.organizationId,
+                isDeleted: { $ne: true },
             },
             {
                 $set: updates,
@@ -376,14 +395,19 @@ export const updateProperty = async (req, res) => {
     }
 };
 
-
+// ==========================================
 // ACTIVATE / DEACTIVATE PROPERTY
+// ==========================================
+
 export const updatePropertyStatus = async (req, res) => {
     try {
         const { propertyId } = req.params;
         const { status } = req.body;
 
-        if (propertyId !== req.propertyId.toString()) {
+        if (
+            !req.propertyId ||
+            propertyId !== req.propertyId.toString()
+        ) {
             return res.status(403).json({
                 success: false,
                 message: 'Property access mismatch.',
@@ -408,6 +432,7 @@ export const updatePropertyStatus = async (req, res) => {
             {
                 _id: req.propertyId,
                 organization: req.organizationId,
+                isDeleted: { $ne: true },
             },
             {
                 $set: { status },
@@ -441,5 +466,180 @@ export const updatePropertyStatus = async (req, res) => {
             success: false,
             message: 'Unable to update property status.',
         });
+    }
+};
+
+// ==========================================
+// PERMANENTLY DELETE PROPERTY
+// ==========================================
+
+export const deleteProperty = async (req, res) => {
+    let session;
+
+    let deletedOrganizationId = null;
+    let deletedPropertyId = null;
+
+    try {
+        const { propertyId } = req.params;
+
+        // 1. Validate property access.
+        if (
+            !req.propertyId ||
+            propertyId !== req.propertyId.toString()
+        ) {
+            return res.status(403).json({
+                success: false,
+                message: 'Property access mismatch.',
+            });
+        }
+
+        // 2. Only property admins can permanently delete.
+        if (req.membership?.role !== 'admin') {
+            return res.status(403).json({
+                success: false,
+                message: 'Only a property admin can permanently delete this website.',
+            });
+        }
+
+        if (!mongoose.Types.ObjectId.isValid(propertyId)) {
+            return res.status(400).json({
+                success: false,
+                message: 'Invalid property ID.',
+            });
+        }
+
+        const organizationId = req.organizationId;
+
+        if (!organizationId) {
+            return res.status(400).json({
+                success: false,
+                message: 'Organization information is missing.',
+            });
+        }
+
+        session = await mongoose.startSession();
+
+        await session.withTransaction(async () => {
+
+            // 3. Find property.
+            const property = await Property.findOne({
+                _id: propertyId,
+                organization: organizationId,
+                isDeleted: { $ne: true },
+            }).session(session);
+
+            if (!property) {
+                throw new Error('PROPERTY_NOT_FOUND');
+            }
+
+            const propertyObjectId = property._id;
+            const organizationObjectId = property.organization;
+
+            deletedOrganizationId = organizationObjectId;
+            deletedPropertyId = propertyObjectId;
+
+            // 4. Find all conversations belonging to this property.
+            const conversations = await Conversation.find({
+                organization: organizationObjectId,
+                property: propertyObjectId,
+            })
+                .select('_id')
+                .session(session);
+
+            const conversationIds = conversations.map(
+                (conversation) => conversation._id
+            );
+
+            // 5. Delete messages belonging to those conversations.
+            if (conversationIds.length > 0) {
+                await Message.deleteMany({
+                    conversation: { $in: conversationIds },
+                    organization: organizationObjectId,
+                    property: propertyObjectId,
+                }).session(session);
+            }
+
+            // 6. Delete conversations.
+            await Conversation.deleteMany({
+                organization: organizationObjectId,
+                property: propertyObjectId,
+            }).session(session);
+
+            // 7. Delete visitors.
+            await Visitor.deleteMany({
+                organization: organizationObjectId,
+                property: propertyObjectId,
+            }).session(session);
+
+            // 8. Delete widgets.
+            await Widget.deleteMany({
+                organization: organizationObjectId,
+                property: propertyObjectId,
+            }).session(session);
+
+            // 9. Delete property memberships.
+            // User accounts remain untouched.
+            await PropertyMember.deleteMany({
+                organization: organizationObjectId,
+                property: propertyObjectId,
+            }).session(session);
+
+            // 10. Delete the property.
+            await Property.deleteOne({
+                _id: propertyObjectId,
+                organization: organizationObjectId,
+            }).session(session);
+        }, {
+            readConcern: { level: 'snapshot' },
+            writeConcern: { w: 'majority' },
+        });
+
+        // 11. Disconnect property sockets after successful deletion.
+        try {
+            await disconnectPropertySockets(
+                deletedOrganizationId,
+                deletedPropertyId
+            );
+        } catch (socketError) {
+            console.error(
+                'Property deleted, but socket disconnection failed:',
+                socketError
+            );
+        }
+
+        return res.status(200).json({
+            success: true,
+            message: 'Website and all associated data permanently deleted.',
+            deleted: {
+                property: true,
+                widgets: true,
+                visitors: true,
+                conversations: true,
+                messages: true,
+                propertyMemberships: true,
+                agentAccounts: false,
+                organization: false,
+            },
+        });
+
+    } catch (error) {
+        console.error('Permanent property deletion error:', error);
+
+        if (error.message === 'PROPERTY_NOT_FOUND') {
+            return res.status(404).json({
+                success: false,
+                message: 'Property not found or already deleted.',
+            });
+        }
+
+        return res.status(500).json({
+            success: false,
+            message: 'Unable to permanently delete this website.',
+        });
+
+    } finally {
+        if (session) {
+            await session.endSession();
+        }
     }
 };

@@ -6,6 +6,7 @@ import {
     createProperty,
     updateProperty,
     updatePropertyStatus,
+    deleteProperty,
 } from '../controllers/propertyController.js';
 
 import protect from '../middleware/authMiddleware.js';
@@ -28,7 +29,7 @@ router.post(
     createProperty
 );
 
-// PATCH: Update property details (active properties only)
+// PATCH: Update property details
 router.patch(
     '/:propertyId',
     protect,
@@ -37,12 +38,19 @@ router.patch(
 );
 
 // PATCH: Activate / Deactivate property
-// Allows access to inactive properties for reactivation.
 router.patch(
     '/:propertyId/status',
     protect,
     propertyManagement,
     updatePropertyStatus
+);
+
+// DELETE: Soft-delete property
+router.delete(
+    '/:propertyId',
+    protect,
+    propertyManagement,
+    deleteProperty
 );
 
 export default router;

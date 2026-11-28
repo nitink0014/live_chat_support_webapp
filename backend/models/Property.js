@@ -35,6 +35,18 @@ const propertySchema = new mongoose.Schema(
             default: 'active',
         },
 
+        // Soft deletion
+        isDeleted: {
+            type: Boolean,
+            default: false,
+            index: true,
+        },
+
+        deletedAt: {
+            type: Date,
+            default: null,
+        },
+
         timezone: {
             type: String,
             default: 'UTC',

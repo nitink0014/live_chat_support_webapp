@@ -16,17 +16,15 @@ const propertyManagement = async (req, res, next) => {
             });
         }
 
-        // Find property without checking its active/inactive status
         const property = await Property.findById(propertyId);
 
-        if (!property) {
+        if (!property || property.isDeleted) {
             return res.status(404).json({
                 success: false,
                 message: 'Property not found.',
             });
         }
 
-        // Verify organization is active
         const organization = await Organization.findOne({
             _id: property.organization,
             status: 'active',
@@ -39,7 +37,6 @@ const propertyManagement = async (req, res, next) => {
             });
         }
 
-        // Verify logged-in user has active membership
         const membership = await PropertyMember.findOne({
             user: req.user._id,
             property: property._id,
@@ -54,7 +51,6 @@ const propertyManagement = async (req, res, next) => {
             });
         }
 
-        // Attach verified data to request
         req.property = property;
         req.propertyId = property._id;
         req.organization = organization;
@@ -63,7 +59,10 @@ const propertyManagement = async (req, res, next) => {
 
         next();
     } catch (error) {
-        console.error('Property management authorization error:', error);
+        console.error(
+            'Property management authorization error:',
+            error
+        );
 
         return res.status(500).json({
             success: false,
