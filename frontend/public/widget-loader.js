@@ -19,8 +19,8 @@
     const scriptUrl = new URL(installationScript.src);
     const widgetUrl = new URL('widget.js', scriptUrl);
 
-    // Cache-busting version. Update when deploying new widget code.
-    widgetUrl.searchParams.set('v', '20261130-1');
+    // Updated cache-busting version
+    widgetUrl.searchParams.set('v', '20261130-2');
 
     const widgetScript = document.createElement('script');
 
