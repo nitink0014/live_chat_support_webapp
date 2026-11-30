@@ -13,6 +13,10 @@ const protect = async (req, res, next) => {
             });
         }
 
+        if (!process.env.JWT_SECRET) {
+            throw new Error('JWT_SECRET is missing from environment variables.');
+        }
+
         const decoded = jwt.verify(
             token,
             process.env.JWT_SECRET
@@ -27,10 +31,12 @@ const protect = async (req, res, next) => {
             });
         }
 
+        // Check the latest global account status.
         if (user.status !== 'active') {
             return res.status(403).json({
                 success: false,
-                message: 'Your account is not active.',
+                code: 'ACCOUNT_INACTIVE',
+                message: 'Your account has been deactivated. Please contact your administrator.',
             });
         }
 
@@ -63,7 +69,7 @@ const protect = async (req, res, next) => {
             }
         }
 
-        next();
+        return next();
 
     } catch (error) {
         if (

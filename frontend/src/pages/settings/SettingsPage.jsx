@@ -57,24 +57,51 @@ const SettingsPage = () => {
         { id: 'security', label: 'Security', icon: Shield },
     ];
 
-    // Update Profile
+    // Update Profile - supports independent name and email updates.
     const handleProfileSave = async (event) => {
         event.preventDefault();
 
         setProfileMessage(null);
 
-        if (profile.name.trim().length < 2) {
-            setProfileMessage({
-                type: 'error',
-                text: 'Name must contain at least 2 characters.',
-            });
-            return;
+        const currentName = (user?.name || '').trim();
+        const currentEmail = (user?.email || '').trim().toLowerCase();
+
+        const newName = profile.name.trim();
+        const newEmail = profile.email.trim().toLowerCase();
+
+        const updates = {};
+
+        // Validate and update name only when changed.
+        if (newName !== currentName) {
+            if (newName.length < 2 || newName.length > 80) {
+                setProfileMessage({
+                    type: 'error',
+                    text: 'Name must contain between 2 and 80 characters.',
+                });
+                return;
+            }
+
+            updates.name = newName;
         }
 
-        if (!profile.name.trim() || !profile.email.trim()) {
+        // Validate and update email only when changed.
+        if (newEmail !== currentEmail) {
+            if (!newEmail) {
+                setProfileMessage({
+                    type: 'error',
+                    text: 'Email address cannot be empty.',
+                });
+                return;
+            }
+
+            updates.email = newEmail;
+        }
+
+        // Check whether anything has changed.
+        if (Object.keys(updates).length === 0) {
             setProfileMessage({
                 type: 'error',
-                text: 'Name and email are required.',
+                text: 'No changes detected.',
             });
             return;
         }
@@ -82,13 +109,18 @@ const SettingsPage = () => {
         try {
             setProfileLoading(true);
 
-            await api.patch('/auth/profile', {
-                name: profile.name.trim(),
-                email: profile.email.trim(),
-            });
+            const response = await api.patch('/auth/profile', updates);
 
             // Refresh AuthContext with updated backend data.
             await refreshUser();
+
+            // Update the profile fields with the backend response.
+            if (response.data.user) {
+                setProfile({
+                    name: response.data.user.name || '',
+                    email: response.data.user.email || '',
+                });
+            }
 
             setProfileMessage({
                 type: 'success',
@@ -257,6 +289,7 @@ const SettingsPage = () => {
                             {/* Profile Fields */}
                             <div className="grid gap-5 sm:grid-cols-2">
 
+                                {/* Full Name */}
                                 <div>
                                     <label className="mb-2 block text-sm font-medium text-slate-700">
                                         Full Name
@@ -272,13 +305,13 @@ const SettingsPage = () => {
                                             });
                                             setProfileMessage(null);
                                         }}
-                                        required
                                         minLength={2}
                                         maxLength={80}
                                         className="w-full rounded-lg border border-slate-200 px-3 py-2.5 text-sm outline-none transition focus:border-indigo-500 focus:ring-2 focus:ring-indigo-100"
                                     />
                                 </div>
 
+                                {/* Email Address */}
                                 <div>
                                     <label className="mb-2 block text-sm font-medium text-slate-700">
                                         Email Address
@@ -294,7 +327,6 @@ const SettingsPage = () => {
                                             });
                                             setProfileMessage(null);
                                         }}
-                                        required
                                         className="w-full rounded-lg border border-slate-200 px-3 py-2.5 text-sm outline-none transition focus:border-indigo-500 focus:ring-2 focus:ring-indigo-100"
                                     />
                                 </div>
