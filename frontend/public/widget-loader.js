@@ -1,5 +1,7 @@
 
 (function () {
+    'use strict';
+
     const installationScript = document.currentScript;
 
     if (!installationScript) {
@@ -16,6 +18,9 @@
 
     const scriptUrl = new URL(installationScript.src);
     const widgetUrl = new URL('widget.js', scriptUrl);
+
+    // Cache-busting version. Update when deploying new widget code.
+    widgetUrl.searchParams.set('v', '20261130-1');
 
     const widgetScript = document.createElement('script');
 

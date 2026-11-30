@@ -1,7 +1,8 @@
+
 (function () {
     'use strict';
 
-    // Prevent the same widget script from initializing twice.
+    // Prevent duplicate initialization.
     if (window.__CHAT_SUPPORT_WIDGET_INITIALIZED__) return;
     window.__CHAT_SUPPORT_WIDGET_INITIALIZED__ = true;
 
@@ -13,54 +14,36 @@
     }
 
     const publicKey = installationScript.dataset.widgetKey;
-    const apiUrl = (
-        installationScript.dataset.apiUrl || ''
-    ).replace(/\/+$/, '');
-
-    const socketUrl = (
-        installationScript.dataset.socketUrl || ''
-    ).replace(/\/+$/, '');
+    const apiUrl = (installationScript.dataset.apiUrl || '').replace(/\/+$/, '');
+    const socketUrl = (installationScript.dataset.socketUrl || '').replace(/\/+$/, '');
 
     if (!publicKey || !apiUrl || !socketUrl) {
         console.error('Chat Support: Widget configuration is incomplete.');
         return;
     }
 
-    // --------------------------------------------------
     // LOAD WIDGET CSS
-    // --------------------------------------------------
-
     function loadWidgetCSS() {
-        const cssUrl = new URL(installationScript.src);
+        const cssUrl = new URL('widget.css', installationScript.src);
+        cssUrl.searchParams.set('v', '20261130-1');
 
-        cssUrl.pathname = cssUrl.pathname.replace(
-            /widget\.js$/,
-            'widget.css'
-        );
-
-        const existing = document.querySelector(
+        let link = document.querySelector(
             'link[data-chat-support-css]'
         );
 
-        if (existing) return;
+        if (!link) {
+            link = document.createElement('link');
+            link.rel = 'stylesheet';
+            link.dataset.chatSupportCss = 'true';
+            document.head.appendChild(link);
+        }
 
-        const link = document.createElement('link');
-
-        link.rel = 'stylesheet';
         link.href = cssUrl.href;
-        link.dataset.chatSupportCss = 'true';
-
-        document.head.appendChild(link);
     }
 
-    // --------------------------------------------------
     // LOAD SOCKET.IO CLIENT
-    // --------------------------------------------------
-
     function loadSocketClient() {
-        if (window.io) {
-            return Promise.resolve(window.io);
-        }
+        if (window.io) return Promise.resolve(window.io);
 
         if (window.__CHAT_SUPPORT_SOCKET_SCRIPT__) {
             return window.__CHAT_SUPPORT_SOCKET_SCRIPT__;
@@ -69,11 +52,7 @@
         window.__CHAT_SUPPORT_SOCKET_SCRIPT__ = new Promise(
             (resolve, reject) => {
                 const script = document.createElement('script');
-
-                const clientUrl = new URL(
-                    '/socket.io/socket.io.js',
-                    socketUrl
-                );
+                const clientUrl = new URL('/socket.io/socket.io.js', socketUrl);
 
                 script.src = clientUrl.href;
                 script.async = true;
@@ -82,16 +61,12 @@
                     if (window.io) {
                         resolve(window.io);
                     } else {
-                        reject(
-                            new Error('Socket.IO client failed to initialize.')
-                        );
+                        reject(new Error('Socket.IO client failed to initialize.'));
                     }
                 };
 
                 script.onerror = () => {
-                    reject(
-                        new Error('Unable to load Socket.IO client.')
-                    );
+                    reject(new Error('Unable to load Socket.IO client.'));
                 };
 
                 document.head.appendChild(script);
@@ -101,10 +76,7 @@
         return window.__CHAT_SUPPORT_SOCKET_SCRIPT__;
     }
 
-    // --------------------------------------------------
     // STORAGE
-    // --------------------------------------------------
-
     function getStorageKeys() {
         return {
             visitor: `chat_support_visitor_${publicKey}`,
@@ -157,42 +129,30 @@
             return window.crypto.randomUUID();
         }
 
-        return (
-            'xxxxxxxx-xxxx-4xxx-yxxx-xxxxxxxxxxxx'
-        ).replace(/[xy]/g, (character) => {
-            const random = Math.random() * 16 | 0;
-
-            const value =
-                character === 'x'
+        return 'xxxxxxxx-xxxx-4xxx-yxxx-xxxxxxxxxxxx'.replace(
+            /[xy]/g,
+            (character) => {
+                const random = Math.random() * 16 | 0;
+                const value = character === 'x'
                     ? random
                     : (random & 0x3 | 0x8);
 
-            return value.toString(16);
-        });
+                return value.toString(16);
+            }
+        );
     }
 
-    // --------------------------------------------------
     // DEVICE INFORMATION
-    // --------------------------------------------------
-
     function getDeviceType() {
         const userAgent = navigator.userAgent;
 
-        if (/tablet|ipad/i.test(userAgent)) {
-            return 'tablet';
-        }
-
-        if (/mobile|android|iphone/i.test(userAgent)) {
-            return 'mobile';
-        }
+        if (/tablet|ipad/i.test(userAgent)) return 'tablet';
+        if (/mobile|android|iphone/i.test(userAgent)) return 'mobile';
 
         return 'desktop';
     }
 
-    // --------------------------------------------------
     // API HELPER
-    // --------------------------------------------------
-
     async function apiRequest(path, options = {}) {
         const response = await fetch(`${apiUrl}${path}`, {
             ...options,
@@ -211,18 +171,13 @@
         }
 
         if (!response.ok || !data.success) {
-            throw new Error(
-                data.message || 'Something went wrong.'
-            );
+            throw new Error(data.message || 'Something went wrong.');
         }
 
         return data;
     }
 
-    // --------------------------------------------------
     // TRACK VISITOR
-    // --------------------------------------------------
-
     async function trackVisitor() {
         const { visitorId, browserId } = getVisitorIdentity();
 
@@ -246,10 +201,7 @@
         });
     }
 
-    // --------------------------------------------------
     // IDENTIFY VISITOR
-    // --------------------------------------------------
-
     async function identifyVisitor(name, email) {
         const { visitorId } = getVisitorIdentity();
 
@@ -264,10 +216,7 @@
         });
     }
 
-    // --------------------------------------------------
     // CREATE OR RESTORE CONVERSATION
-    // --------------------------------------------------
-
     async function createOrGetConversation() {
         const { visitorId } = getVisitorIdentity();
 
@@ -286,10 +235,7 @@
         return data.conversation;
     }
 
-    // --------------------------------------------------
     // INITIALIZE WIDGET
-    // --------------------------------------------------
-
     async function initializeWidget() {
         try {
             loadWidgetCSS();
@@ -305,7 +251,6 @@
             }
 
             createWidgetUI(widget);
-
         } catch (error) {
             console.error(
                 'Chat Support: Widget initialization failed:',
@@ -314,23 +259,16 @@
         }
     }
 
-    // --------------------------------------------------
     // CREATE WIDGET UI
-    // --------------------------------------------------
-
     function createWidgetUI(widget) {
         const appearance = widget.appearance || {};
+        const primaryColor = appearance.primaryColor || '#2563eb';
 
-        const primaryColor =
-            appearance.primaryColor || '#2563eb';
+        const position = appearance.position === 'bottom-left'
+            ? 'chat-support-left'
+            : 'chat-support-right';
 
-        const position =
-            appearance.position === 'bottom-left'
-                ? 'chat-support-left'
-                : 'chat-support-right';
-
-        const welcomeMessage =
-            appearance.welcomeMessage ||
+        const welcomeMessage = appearance.welcomeMessage ||
             'Hi! How can we help you?';
 
         const root = document.createElement('div');
@@ -360,16 +298,12 @@
                 <div class="chat-support-body">
 
                     <div class="chat-support-start">
-
                         <div class="chat-support-welcome"></div>
 
                         <div class="chat-support-start-card">
-
                             <h4>Start a conversation</h4>
 
-                            <p>
-                                Please enter your details below.
-                            </p>
+                            <p>Please enter your details below.</p>
 
                             <form class="chat-support-start-form">
 
@@ -455,7 +389,6 @@
                         </button>
 
                     </form>
-
                 </div>
 
             </div>
@@ -477,6 +410,9 @@
                     stroke-linejoin="round"
                 >
                     <path d="M21 11.5a8.4 8.4 0 0 1-.9 3.8 8.5 8.5 0 0 1-7.6 4.7 8.4 8.4 0 0 1-3.8-.9L3 21l1.9-5.7a8.4 8.4 0 0 1-.9-3.8 8.5 8.5 0 0 1 4.7-7.6 8.4 8.4 0 0 1 3.8-.9h.5a8.5 8.5 0 0 1 8 8z"></path>
+                    <circle cx="9" cy="12" r="0.7" fill="currentColor" stroke="none"></circle>
+                    <circle cx="12" cy="12" r="0.7" fill="currentColor" stroke="none"></circle>
+                    <circle cx="15" cy="12" r="0.7" fill="currentColor" stroke="none"></circle>
                 </svg>
 
                 <svg
@@ -497,86 +433,27 @@
 
         document.body.appendChild(root);
 
-        // --------------------------------------------------
         // DOM REFERENCES
-        // --------------------------------------------------
+        const windowElement = root.querySelector('.chat-support-window');
+        const launcher = root.querySelector('.chat-support-launcher');
+        const closeButton = root.querySelector('.chat-support-close');
+        const titleElement = root.querySelector('.chat-support-title');
+        const welcomeElement = root.querySelector('.chat-support-welcome');
+        const startSection = root.querySelector('.chat-support-start');
+        const conversationSection = root.querySelector('.chat-support-conversation');
+        const composer = root.querySelector('.chat-support-composer');
+        const startForm = root.querySelector('.chat-support-start-form');
+        const messageForm = root.querySelector('.chat-support-message-form');
+        const nameInput = root.querySelector('.chat-support-name');
+        const emailInput = root.querySelector('.chat-support-email');
+        const messageInput = root.querySelector('.chat-support-message-input');
+        const messagesContainer = root.querySelector('.chat-support-messages');
+        const startButton = root.querySelector('.chat-support-start-button');
+        const sendButton = root.querySelector('.chat-support-send');
+        const startError = root.querySelector('.chat-support-start-error');
+        const messageError = root.querySelector('.chat-support-message-error');
 
-        const windowElement = root.querySelector(
-            '.chat-support-window'
-        );
-
-        const launcher = root.querySelector(
-            '.chat-support-launcher'
-        );
-
-        const closeButton = root.querySelector(
-            '.chat-support-close'
-        );
-
-        const titleElement = root.querySelector(
-            '.chat-support-title'
-        );
-
-        const welcomeElement = root.querySelector(
-            '.chat-support-welcome'
-        );
-
-        const startSection = root.querySelector(
-            '.chat-support-start'
-        );
-
-        const conversationSection = root.querySelector(
-            '.chat-support-conversation'
-        );
-
-        const composer = root.querySelector(
-            '.chat-support-composer'
-        );
-
-        const startForm = root.querySelector(
-            '.chat-support-start-form'
-        );
-
-        const messageForm = root.querySelector(
-            '.chat-support-message-form'
-        );
-
-        const nameInput = root.querySelector(
-            '.chat-support-name'
-        );
-
-        const emailInput = root.querySelector(
-            '.chat-support-email'
-        );
-
-        const messageInput = root.querySelector(
-            '.chat-support-message-input'
-        );
-
-        const messagesContainer = root.querySelector(
-            '.chat-support-messages'
-        );
-
-        const startButton = root.querySelector(
-            '.chat-support-start-button'
-        );
-
-        const sendButton = root.querySelector(
-            '.chat-support-send'
-        );
-
-        const startError = root.querySelector(
-            '.chat-support-start-error'
-        );
-
-        const messageError = root.querySelector(
-            '.chat-support-message-error'
-        );
-
-        // --------------------------------------------------
         // WIDGET STATE
-        // --------------------------------------------------
-
         let conversationId = null;
         let socket = null;
         let chatStarted = false;
@@ -585,21 +462,14 @@
         let typingTimeout = null;
         let agentTypingTimeout = null;
         let isAgentTyping = false;
-
         let messages = [];
 
         titleElement.textContent = widget.name || 'Live Chat';
         welcomeElement.textContent = welcomeMessage;
 
-        root.style.setProperty(
-            '--chat-support-primary',
-            primaryColor
-        );
+        root.style.setProperty('--chat-support-primary', primaryColor);
 
-        // --------------------------------------------------
         // OPEN / CLOSE WIDGET
-        // --------------------------------------------------
-
         function setOpen(isOpen) {
             windowElement.hidden = !isOpen;
 
@@ -608,10 +478,7 @@
                 isOpen ? 'Close chat' : 'Open chat'
             );
 
-            root.classList.toggle(
-                'chat-support-open',
-                isOpen
-            );
+            root.classList.toggle('chat-support-open', isOpen);
 
             if (isOpen && chatStarted) {
                 scrollToBottom();
@@ -626,10 +493,7 @@
             setOpen(false);
         });
 
-        // --------------------------------------------------
         // ERROR HANDLING
-        // --------------------------------------------------
-
         function showStartError(message) {
             startError.textContent = message || '';
         }
@@ -638,10 +502,7 @@
             messageError.textContent = message || '';
         }
 
-        // --------------------------------------------------
         // MESSAGE RENDERING
-        // --------------------------------------------------
-
         function mergeMessages(existing, incoming) {
             const map = new Map();
 
@@ -671,8 +532,7 @@
             messagesContainer.replaceChildren();
 
             messages.forEach((message) => {
-                const isVisitor =
-                    message.senderType === 'visitor';
+                const isVisitor = message.senderType === 'visitor';
 
                 const row = document.createElement('div');
 
@@ -687,19 +547,16 @@
                     : 'chat-support-bubble chat-support-agent-bubble';
 
                 const content = document.createElement('p');
-
                 content.className = 'chat-support-message-content';
                 content.textContent = message.content || '';
 
                 const time = document.createElement('span');
-
                 time.className = 'chat-support-message-time';
                 time.textContent = formatTime(message.createdAt);
 
                 bubble.appendChild(content);
                 bubble.appendChild(time);
                 row.appendChild(bubble);
-
                 messagesContainer.appendChild(row);
             });
 
@@ -722,10 +579,8 @@
 
             if (messages.length === 0 && !isAgentTyping) {
                 const empty = document.createElement('p');
-
                 empty.className = 'chat-support-empty';
-                empty.textContent =
-                    'No messages yet. Send us a message!';
+                empty.textContent = 'No messages yet. Send us a message!';
 
                 messagesContainer.appendChild(empty);
             }
@@ -735,22 +590,15 @@
 
         function scrollToBottom() {
             requestAnimationFrame(() => {
-                messagesContainer.scrollTop =
-                    messagesContainer.scrollHeight;
+                messagesContainer.scrollTop = messagesContainer.scrollHeight;
             });
         }
 
         function saveMessages() {
-            setStoredValue(
-                storageKeys.messages,
-                JSON.stringify(messages)
-            );
+            setStoredValue(storageKeys.messages, JSON.stringify(messages));
 
             if (conversationId) {
-                setStoredValue(
-                    storageKeys.conversation,
-                    conversationId
-                );
+                setStoredValue(storageKeys.conversation, conversationId);
             }
         }
 
@@ -758,15 +606,11 @@
             if (!message?._id) return;
 
             messages = mergeMessages(messages, [message]);
-
             saveMessages();
             renderMessages();
         }
 
-        // --------------------------------------------------
         // FETCH MESSAGE HISTORY
-        // --------------------------------------------------
-
         async function fetchMessages() {
             if (!conversationId) return;
 
@@ -783,19 +627,14 @@
 
             messages = mergeMessages(
                 messages,
-                Array.isArray(data.messages)
-                    ? data.messages
-                    : []
+                Array.isArray(data.messages) ? data.messages : []
             );
 
             saveMessages();
             renderMessages();
         }
 
-        // --------------------------------------------------
         // VISITOR TYPING
-        // --------------------------------------------------
-
         function stopVisitorTyping() {
             if (typingTimeout) {
                 clearTimeout(typingTimeout);
@@ -805,9 +644,7 @@
             if (!isVisitorTyping) return;
 
             if (socket?.connected && conversationId) {
-                socket.emit('typing:stop', {
-                    conversationId,
-                });
+                socket.emit('typing:stop', { conversationId });
             }
 
             isVisitorTyping = false;
@@ -822,16 +659,11 @@
             }
 
             if (!isVisitorTyping) {
-                socket.emit('typing:start', {
-                    conversationId,
-                });
-
+                socket.emit('typing:start', { conversationId });
                 isVisitorTyping = true;
             }
 
-            if (typingTimeout) {
-                clearTimeout(typingTimeout);
-            }
+            if (typingTimeout) clearTimeout(typingTimeout);
 
             typingTimeout = setTimeout(() => {
                 stopVisitorTyping();
@@ -844,15 +676,9 @@
 
         messageInput.addEventListener('blur', stopVisitorTyping);
 
-        // --------------------------------------------------
         // AGENT TYPING
-        // --------------------------------------------------
-
         function handleAgentTyping(data) {
-            if (!data || data.conversationId !== conversationId) {
-                return;
-            }
-
+            if (!data || data.conversationId !== conversationId) return;
             if (data.role !== 'agent') return;
 
             isAgentTyping = Boolean(data.isTyping);
@@ -872,14 +698,10 @@
             renderMessages();
         }
 
-        // --------------------------------------------------
         // SOCKET CONNECTION
-        // --------------------------------------------------
-
         async function connectVisitorSocket() {
             try {
                 const io = await loadSocketClient();
-
                 const { visitorId } = getVisitorIdentity();
 
                 socket = io(socketUrl, {
@@ -903,7 +725,6 @@
                                     response?.message ||
                                     'Unable to join conversation.'
                                 );
-
                                 return;
                             }
 
@@ -924,14 +745,9 @@
                             ? message.conversation?._id
                             : message?.conversation;
 
-                    if (
-                        incomingConversationId !== conversationId
-                    ) {
-                        return;
-                    }
+                    if (incomingConversationId !== conversationId) return;
 
                     addMessage(message);
-
                     isAgentTyping = false;
 
                     if (agentTypingTimeout) {
@@ -957,29 +773,22 @@
 
                 socket.on('disconnect', () => {
                     stopVisitorTyping();
-
                     isAgentTyping = false;
                     renderMessages();
                 });
 
                 socket.connect();
-
             } catch (error) {
                 console.error(
                     'Chat Support socket initialization error:',
                     error
                 );
 
-                showMessageError(
-                    'Unable to connect to live chat.'
-                );
+                showMessageError('Unable to connect to live chat.');
             }
         }
 
-        // --------------------------------------------------
         // START CONVERSATION
-        // --------------------------------------------------
-
         async function startChat(event) {
             event.preventDefault();
 
@@ -998,12 +807,10 @@
 
             startButton.disabled = true;
             startButton.textContent = 'Starting chat...';
-
             showStartError('');
 
             try {
                 await trackVisitor();
-
                 await identifyVisitor(name, email);
 
                 const conversation = await createOrGetConversation();
@@ -1021,14 +828,10 @@
 
                 await fetchMessages();
                 await connectVisitorSocket();
-
             } catch (error) {
                 console.error('Start chat error:', error);
 
-                showStartError(
-                    error.message || 'Unable to start chat.'
-                );
-
+                showStartError(error.message || 'Unable to start chat.');
             } finally {
                 startButton.disabled = false;
                 startButton.textContent = 'Start Chat';
@@ -1037,13 +840,9 @@
 
         startForm.addEventListener('submit', startChat);
 
-        // --------------------------------------------------
         // SHOW CONVERSATION UI
-        // --------------------------------------------------
-
         function showConversationUI() {
             chatStarted = true;
-
             startSection.hidden = true;
             conversationSection.hidden = false;
             composer.hidden = false;
@@ -1051,10 +850,7 @@
             renderMessages();
         }
 
-        // --------------------------------------------------
         // SEND MESSAGE
-        // --------------------------------------------------
-
         async function sendMessage(event) {
             event.preventDefault();
 
@@ -1063,10 +859,7 @@
             if (!content || !conversationId || sending) return;
 
             if (content.length > 5000) {
-                showMessageError(
-                    'Message cannot exceed 5000 characters.'
-                );
-
+                showMessageError('Message cannot exceed 5000 characters.');
                 return;
             }
 
@@ -1074,7 +867,6 @@
                 showMessageError(
                     'Chat server is disconnected. Please try again.'
                 );
-
                 return;
             }
 
@@ -1086,20 +878,15 @@
 
             socket.emit(
                 'message:send',
-                {
-                    conversationId,
-                    content,
-                },
+                { conversationId, content },
                 (response) => {
                     sending = false;
                     sendButton.disabled = false;
 
                     if (!response?.success) {
                         showMessageError(
-                            response?.message ||
-                            'Unable to send message.'
+                            response?.message || 'Unable to send message.'
                         );
-
                         return;
                     }
 
@@ -1116,10 +903,7 @@
 
         messageForm.addEventListener('submit', sendMessage);
 
-        // --------------------------------------------------
         // RESTORE PREVIOUS CONVERSATION
-        // --------------------------------------------------
-
         async function restoreConversation() {
             const savedName = getStoredValue(storageKeys.name);
             const savedEmail = getStoredValue(storageKeys.email);
@@ -1129,17 +913,12 @@
             nameInput.value = savedName;
             emailInput.value = savedEmail;
 
-            const cachedMessages = getStoredValue(
-                storageKeys.messages
-            );
+            const cachedMessages = getStoredValue(storageKeys.messages);
 
             if (cachedMessages) {
                 try {
                     const parsed = JSON.parse(cachedMessages);
-
-                    if (Array.isArray(parsed)) {
-                        messages = parsed;
-                    }
+                    if (Array.isArray(parsed)) messages = parsed;
                 } catch {
                     messages = [];
                 }
@@ -1166,21 +945,14 @@
                     messages = [];
                 }
 
-                setStoredValue(
-                    storageKeys.conversation,
-                    conversationId
-                );
+                setStoredValue(storageKeys.conversation, conversationId);
 
                 showConversationUI();
 
                 await fetchMessages();
                 await connectVisitorSocket();
-
             } catch (error) {
-                console.error(
-                    'Conversation restore error:',
-                    error
-                );
+                console.error('Conversation restore error:', error);
 
                 showStartError(
                     error.message || 'Unable to restore conversation.'
@@ -1189,31 +961,25 @@
                 startSection.hidden = false;
                 conversationSection.hidden = true;
                 composer.hidden = true;
-
             } finally {
                 startButton.disabled = false;
                 startButton.textContent = 'Start Chat';
             }
         }
 
-        // Restore existing visitor session if available.
+        // Restore existing visitor session.
         restoreConversation();
     }
 
-    // --------------------------------------------------
     // START
-    // --------------------------------------------------
-
     function start() {
         initializeWidget();
     }
 
     if (document.readyState === 'loading') {
-        document.addEventListener(
-            'DOMContentLoaded',
-            start,
-            { once: true }
-        );
+        document.addEventListener('DOMContentLoaded', start, {
+            once: true,
+        });
     } else {
         start();
     }
