@@ -23,23 +23,27 @@
     }
 
     // LOAD WIDGET CSS
-    function loadWidgetCSS() {
-        const cssUrl = new URL('widget.css', installationScript.src);
-        cssUrl.searchParams.set('v', '20261130-1');
+ 
+function loadWidgetCSS() {
+    const cssUrl = new URL('widget.css', installationScript.src);
 
-        let link = document.querySelector(
-            'link[data-chat-support-css]'
-        );
+    // Force the browser to download the latest CSS
+    cssUrl.searchParams.set('v', '20261130-2');
 
-        if (!link) {
-            link = document.createElement('link');
-            link.rel = 'stylesheet';
-            link.dataset.chatSupportCss = 'true';
-            document.head.appendChild(link);
-        }
+    let link = document.querySelector(
+        'link[data-chat-support-css]'
+    );
 
-        link.href = cssUrl.href;
+    if (!link) {
+        link = document.createElement('link');
+        link.rel = 'stylesheet';
+        link.dataset.chatSupportCss = 'true';
+        document.head.appendChild(link);
     }
+
+    link.href = cssUrl.href;
+}
+
 
     // LOAD SOCKET.IO CLIENT
     function loadSocketClient() {
