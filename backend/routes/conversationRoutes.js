@@ -6,6 +6,7 @@ import {
     getPropertyConversations,
     assignConversation,
     unassignConversation,
+    markConversationAsRead,
 } from '../controllers/conversationController.js';
 
 import {
@@ -20,21 +21,15 @@ import propertyAccess from '../middleware/propertyAccessMiddleware.js';
 
 const router = express.Router();
 
-// ==========================================
-// VISITOR ROUTES
-// ==========================================
-
-// Visitor: Create or retrieve conversation
+// Visitor routes
 router.post('/', createOrGetConversation);
-
-// Visitor: Send message
 router.post('/messages', sendVisitorMessage);
+router.get(
+    '/visitor/:conversationId/messages',
+    getVisitorConversationMessages
+);
 
-// ==========================================
-// AGENT ROUTES
-// ==========================================
-
-// Agent: Get all conversations
+// Agent routes
 router.get(
     '/',
     protect,
@@ -42,7 +37,13 @@ router.get(
     getPropertyConversations
 );
 
-// Agent: Assign conversation
+router.patch(
+    '/:conversationId/read',
+    protect,
+    propertyAccess,
+    markConversationAsRead
+);
+
 router.patch(
     '/:conversationId/assign',
     protect,
@@ -50,15 +51,6 @@ router.patch(
     assignConversation
 );
 
-// Agent: Send reply
-router.post(
-    '/:conversationId/messages',
-    protect,
-    propertyAccess,
-    sendAgentMessage
-);
-
-// Agent: Unassign conversation
 router.patch(
     '/:conversationId/unassign',
     protect,
@@ -66,12 +58,13 @@ router.patch(
     unassignConversation
 );
 
-// Visitor: Retrieve conversation history
-router.get(
-    '/visitor/:conversationId/messages',
-    getVisitorConversationMessages
+router.post(
+    '/:conversationId/messages',
+    protect,
+    propertyAccess,
+    sendAgentMessage
 );
-// Agent: Get conversation messages
+
 router.get(
     '/:conversationId/messages',
     protect,

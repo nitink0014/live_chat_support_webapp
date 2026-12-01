@@ -96,7 +96,7 @@ const TypingIndicator = () => (
 // ==========================================
 
 const InboxPage = () => {
-    const [searchParams] = useSearchParams();
+    const [searchParams, setSearchParams] = useSearchParams();
 
     const requestedConversationId =
         searchParams.get('conversationId');
@@ -125,12 +125,8 @@ const InboxPage = () => {
     // ==========================================
 
     const socketRef = useRef(null);
-
     const selectedConversationRef = useRef(null);
-
-    // IMPORTANT:
-    // Keeps the latest conversations available to socket handlers
-    // without restarting the socket connection effect.
+    const lastHandledConversationIdRef = useRef(null);
     const conversationsRef = useRef([]);
 
     const typingTimeoutRef = useRef(null);
@@ -138,6 +134,12 @@ const InboxPage = () => {
     const typingConversationRef = useRef(null);
 
     const visitorTypingTimeoutRef = useRef(null);
+
+    // Prevent duplicate mark-as-read requests.
+    const markingReadRef = useRef(new Set());
+
+    // Prevent duplicate unread increments for the same message.
+    const processedMessageIdsRef = useRef(new Set());
 
     const messagesContainerRef = useRef(null);
     const messagesEndRef = useRef(null);
@@ -147,8 +149,6 @@ const InboxPage = () => {
     // ==========================================
 
     const [conversations, setConversations] = useState([]);
-
-    // Keep the ref synchronized with the latest state.
     conversationsRef.current = conversations;
 
     const [selectedConversation, setSelectedConversation] =
@@ -237,7 +237,6 @@ const InboxPage = () => {
             if (!conversation) return false;
 
             if (isAdmin) return true;
-
             if (!isAgent) return false;
 
             const assignedAgentId = getAgentId(
@@ -251,6 +250,73 @@ const InboxPage = () => {
         },
         [isAdmin, isAgent, currentUserId]
     );
+
+    // ==========================================
+    // MARK CONVERSATION AS READ
+    // ==========================================
+
+    const markConversationAsRead = useCallback(async (id) => {
+        if (!id || markingReadRef.current.has(String(id))) {
+            return;
+        }
+
+        markingReadRef.current.add(String(id));
+
+        // Update the UI immediately.
+        setConversations((previous) =>
+            previous.map((conversation) =>
+                String(conversation._id) === String(id)
+                    ? { ...conversation, unreadCount: 0 }
+                    : conversation
+            )
+        );
+
+        setSelectedConversation((previous) =>
+            String(previous?._id) === String(id)
+                ? { ...previous, unreadCount: 0 }
+                : previous
+        );
+
+        try {
+            await api.patch(`/conversations/${id}/read`);
+        } catch (err) {
+            console.error(
+                'Mark conversation as read error:',
+                err
+            );
+
+            // Refresh from backend if marking as read fails.
+            try {
+                const response = await api.get('/conversations');
+
+                const list =
+                    response.data?.conversations ||
+                    response.data?.data?.conversations ||
+                    [];
+
+                setConversations(list);
+
+                setSelectedConversation((previous) => {
+                    if (!previous) return null;
+
+                    return (
+                        list.find(
+                            (item) =>
+                                String(item._id) ===
+                                String(previous._id)
+                        ) || previous
+                    );
+                });
+            } catch (refreshError) {
+                console.error(
+                    'Unable to refresh unread counts:',
+                    refreshError
+                );
+            }
+        } finally {
+            markingReadRef.current.delete(String(id));
+        }
+    }, []);
 
     // ==========================================
     // UPDATE CONVERSATION IN STATE
@@ -310,9 +376,7 @@ const InboxPage = () => {
                     return previous;
                 }
 
-                if (!shouldBeVisible) {
-                    return null;
-                }
+                if (!shouldBeVisible) return null;
 
                 return {
                     ...previous,
@@ -335,11 +399,7 @@ const InboxPage = () => {
                 stopAgentTyping();
             }
         },
-        [
-            isAdmin,
-            currentUserId,
-            stopAgentTyping,
-        ]
+        [isAdmin, currentUserId, stopAgentTyping]
     );
 
     // ==========================================
@@ -388,10 +448,16 @@ const InboxPage = () => {
     // ==========================================
 
     useEffect(() => {
+        if (!requestedConversationId) {
+            lastHandledConversationIdRef.current = null;
+            return;
+        }
+
+        if (loading || conversations.length === 0) return;
+
         if (
-            loading ||
-            !requestedConversationId ||
-            conversations.length === 0
+            lastHandledConversationIdRef.current ===
+            String(requestedConversationId)
         ) {
             return;
         }
@@ -404,24 +470,40 @@ const InboxPage = () => {
 
         if (!requestedConversation) return;
 
-        setSelectedConversation((previous) => {
-            if (
-                String(previous?._id) ===
-                String(requestedConversation._id)
-            ) {
-                return previous;
-            }
+        lastHandledConversationIdRef.current =
+            String(requestedConversationId);
 
-            return requestedConversation;
-        });
+        stopAgentTyping();
 
+        setMessages([]);
         setMessage('');
         setMessageError('');
         setAssignmentError('');
+
+        setSelectedConversation(requestedConversation);
+
+        // Remove the notification parameter so it cannot
+        // override future manual conversation selection.
+        setSearchParams(
+            (previousParams) => {
+                const nextParams = new URLSearchParams(previousParams);
+                nextParams.delete('conversationId');
+                return nextParams;
+            },
+            { replace: true }
+        );
+
+        if (canAccessMessages(requestedConversation)) {
+            markConversationAsRead(requestedConversation._id);
+        }
     }, [
         loading,
         requestedConversationId,
         conversations,
+        setSearchParams,
+        stopAgentTyping,
+        canAccessMessages,
+        markConversationAsRead,
     ]);
 
     // ==========================================
@@ -623,6 +705,30 @@ const InboxPage = () => {
 
                 if (!incomingConversationId) return;
 
+                // Avoid processing the same socket message twice.
+                if (
+                    newMessage._id &&
+                    processedMessageIdsRef.current.has(
+                        String(newMessage._id)
+                    )
+                ) {
+                    return;
+                }
+
+                if (newMessage._id) {
+                    processedMessageIdsRef.current.add(
+                        String(newMessage._id)
+                    );
+
+                    // Keep the duplicate-protection set bounded.
+                    if (processedMessageIdsRef.current.size > 500) {
+                        const firstId =
+                            processedMessageIdsRef.current.values().next().value;
+
+                        processedMessageIdsRef.current.delete(firstId);
+                    }
+                }
+
                 const selected =
                     selectedConversationRef.current;
 
@@ -630,10 +736,11 @@ const InboxPage = () => {
                     String(incomingConversationId) ===
                     String(selected?._id);
 
-                if (
+                const hasAccess =
                     isSelectedConversation &&
-                    canAccessMessages(selected)
-                ) {
+                    canAccessMessages(selected);
+
+                if (hasAccess) {
                     setMessages((previous) => {
                         const exists = previous.some(
                             (item) =>
@@ -656,31 +763,50 @@ const InboxPage = () => {
 
                             visitorTypingTimeoutRef.current = null;
                         }
+
+                        // A visitor message in the currently open
+                        // accessible conversation should be read.
+                        markConversationAsRead(
+                            incomingConversationId
+                        );
                     }
                 }
 
-                // Update only existing conversation previews.
+                const isVisitorMessage =
+                    newMessage.senderType === 'visitor';
+
                 setConversations((previous) =>
-                    previous.map((conversation) =>
-                        String(conversation._id) ===
-                        String(incomingConversationId)
-                            ? {
-                                  ...conversation,
-                                  lastMessage: newMessage.content,
-                                  lastMessageSenderType:
-                                      newMessage.senderType,
-                                  lastMessageAt:
-                                      newMessage.createdAt ||
-                                      new Date().toISOString(),
-                              }
-                            : conversation
-                    )
+                    previous.map((conversation) => {
+                        if (
+                            String(conversation._id) !==
+                            String(incomingConversationId)
+                        ) {
+                            return conversation;
+                        }
+
+                        const currentUnreadCount =
+                            Number(conversation.unreadCount) || 0;
+
+                        return {
+                            ...conversation,
+                            lastMessage: newMessage.content,
+                            lastMessageSenderType:
+                                newMessage.senderType,
+                            lastMessageAt:
+                                newMessage.createdAt ||
+                                new Date().toISOString(),
+
+                            // Only increment when the visitor message
+                            // is not in the currently open accessible chat.
+                            unreadCount:
+                                isVisitorMessage && !hasAccess
+                                    ? currentUnreadCount + 1
+                                    : currentUnreadCount,
+                        };
+                    })
                 );
 
-                if (
-                    isSelectedConversation &&
-                    canAccessMessages(selected)
-                ) {
+                if (hasAccess) {
                     setSelectedConversation((previous) =>
                         previous
                             ? {
@@ -691,14 +817,15 @@ const InboxPage = () => {
                                   lastMessageAt:
                                       newMessage.createdAt ||
                                       new Date().toISOString(),
+                                  unreadCount:
+                                      isVisitorMessage
+                                          ? 0
+                                          : previous.unreadCount,
                               }
                             : previous
                     );
                 }
 
-                // IMPORTANT FIX:
-                // Read from conversationsRef instead of conversations.
-                // This avoids making the socket effect depend on state.
                 const exists = conversationsRef.current.some(
                     (item) =>
                         String(item._id) ===
@@ -756,6 +883,9 @@ const InboxPage = () => {
             const handleConversationUpdated = (data) => {
                 if (!active || !data?.conversationId) return;
 
+                // This event updates preview information only.
+                // Do not increment unreadCount here because
+                // message:new handles unread counting.
                 setConversations((previous) =>
                     previous.map((conversation) =>
                         String(conversation._id) ===
@@ -919,6 +1049,7 @@ const InboxPage = () => {
         isAgent,
         currentUserId,
         stopAgentTyping,
+        markConversationAsRead,
     ]);
 
     // ==========================================
@@ -1079,6 +1210,9 @@ const InboxPage = () => {
 
                 if (!cancelled) {
                     setMessages(messageList);
+
+                    // Mark read after the history has loaded.
+                    markConversationAsRead(conversationId);
                 }
             } catch (err) {
                 console.error('Fetch messages error:', err);
@@ -1107,6 +1241,7 @@ const InboxPage = () => {
         conversationId,
         selectedConversation?.assignedAgent,
         canAccessMessages,
+        markConversationAsRead,
     ]);
 
     // ==========================================
@@ -1368,6 +1503,20 @@ const InboxPage = () => {
         setMessageError('');
 
         setSelectedConversation(conversation);
+
+        // Clear any old notification conversation ID.
+        setSearchParams(
+            (previousParams) => {
+                const nextParams = new URLSearchParams(previousParams);
+                nextParams.delete('conversationId');
+                return nextParams;
+            },
+            { replace: true }
+        );
+
+        if (canAccessMessages(conversation)) {
+            markConversationAsRead(conversation._id);
+        }
     };
 
     // ==========================================
@@ -1610,11 +1759,14 @@ const InboxPage = () => {
                                 conversation.visitor || {};
 
                             const isSelected =
-                                selectedConversation?._id ===
-                                conversation._id;
+                                String(selectedConversation?._id) ===
+                                String(conversation._id);
 
                             const assignedAgentName =
                                 conversation.assignedAgent?.name;
+
+                            const unreadCount =
+                                Number(conversation.unreadCount) || 0;
 
                             return (
                                 <button
@@ -1653,14 +1805,30 @@ const InboxPage = () => {
                                                     'Anonymous visitor'}
                                             </p>
 
-                                            <span className="shrink-0 text-[10px] text-slate-400">
-                                                {formatTime(
-                                                    conversation.lastMessageAt
+                                            <div className="flex shrink-0 items-center gap-2">
+                                                <span className="text-[10px] text-slate-400">
+                                                    {formatTime(
+                                                        conversation.lastMessageAt
+                                                    )}
+                                                </span>
+
+                                                {unreadCount > 0 && (
+                                                    <span className="flex h-5 min-w-5 items-center justify-center rounded-full bg-indigo-600 px-1.5 text-[10px] font-bold text-white">
+                                                        {unreadCount > 99
+                                                            ? '99+'
+                                                            : unreadCount}
+                                                    </span>
                                                 )}
-                                            </span>
+                                            </div>
                                         </div>
 
-                                        <p className="mt-1 truncate text-xs leading-5 text-slate-500">
+                                        <p
+                                            className={`mt-1 truncate text-xs leading-5 ${
+                                                unreadCount > 0
+                                                    ? 'font-semibold text-slate-700'
+                                                    : 'text-slate-500'
+                                            }`}
+                                        >
                                             {conversation.lastMessage ||
                                                 'No messages yet'}
                                         </p>
@@ -1741,9 +1909,11 @@ const InboxPage = () => {
                         <header className="z-10 flex shrink-0 flex-wrap items-center justify-between gap-3 border-b border-slate-200/80 bg-white px-4 py-4 sm:px-6">
                             <div className="flex min-w-0 items-center gap-3">
                                 <button
-                                    onClick={() =>
-                                        setSelectedConversation(null)
-                                    }
+                                    onClick={() => {
+                                        setSelectedConversation(null);
+                                        setMessages([]);
+                                        setMessage('');
+                                    }}
                                     className="rounded-lg p-2 text-slate-500 transition hover:bg-slate-100 md:hidden"
                                 >
                                     <ArrowLeft size={19} />

@@ -12,7 +12,8 @@ import { isAllowedWidgetOrigin } from '../utils/widgetOrigin.js';
 import { revokeAgentConversationAccess } from '../sockets/socketServer.js';// ==========================================
 // HELPER: BROADCAST ASSIGNMENT UPDATE
 // ==========================================
-
+import Message from '../models/Message.js';
+import ConversationRead from '../models/ConversationRead.js';
 const broadcastAssignmentUpdate = (req, conversation, action) => {
     const io = req.app.get('io');
 
@@ -259,10 +260,7 @@ export const getPropertyConversations = async (req, res) => {
             });
         }
 
-        const page = Math.max(
-            1,
-            parseInt(req.query.page, 10) || 1
-        );
+        const page = Math.max(1, parseInt(req.query.page, 10) || 1);
 
         const limit = Math.min(
             100,
@@ -286,18 +284,6 @@ export const getPropertyConversations = async (req, res) => {
 
             filter.status = req.query.status;
         }
-
-        /*
-         * ADMIN:
-         * Can see all conversations in the property.
-         *
-         * AGENT:
-         * Can see:
-         * 1. Conversations assigned to themselves.
-         * 2. Unassigned conversations they can claim.
-         *
-         * Agents cannot see conversations assigned to other agents.
-         */
 
         if (req.membership.role === 'agent') {
             filter.$or = [
@@ -326,13 +312,72 @@ export const getPropertyConversations = async (req, res) => {
             Conversation.countDocuments(filter),
         ]);
 
+        const conversationIds = conversations.map(
+            (conversation) => conversation._id
+        );
+
+        const readStates = await ConversationRead.find({
+            conversation: { $in: conversationIds },
+            user: req.user._id,
+        }).lean();
+
+        const readStateMap = new Map(
+            readStates.map((item) => [
+                item.conversation.toString(),
+                item.lastReadAt,
+            ])
+        );
+
+        const unreadCounts = await Message.aggregate([
+            {
+                $match: {
+                    conversation: { $in: conversationIds },
+                    senderType: 'visitor',
+                    isDeleted: false,
+                },
+            },
+            {
+                $group: {
+                    _id: '$conversation',
+                    messages: {
+                        $push: {
+                            createdAt: '$createdAt',
+                        },
+                    },
+                },
+            },
+        ]);
+
+        const unreadMap = new Map();
+
+        for (const item of unreadCounts) {
+            const lastReadAt = readStateMap.get(item._id.toString());
+
+            const count = item.messages.filter((message) => {
+                if (!lastReadAt) return true;
+
+                return new Date(message.createdAt) >
+                    new Date(lastReadAt);
+            }).length;
+
+            unreadMap.set(item._id.toString(), count);
+        }
+
+        const conversationsWithUnreadCount = conversations.map(
+            (conversation) => ({
+                ...conversation,
+                unreadCount:
+                    unreadMap.get(conversation._id.toString()) || 0,
+            })
+        );
+
         return res.status(200).json({
             success: true,
-            count: conversations.length,
+            count: conversationsWithUnreadCount.length,
             total,
             page,
             totalPages: Math.ceil(total / limit),
-            conversations,
+            conversations: conversationsWithUnreadCount,
         });
     } catch (error) {
         console.error('Get property conversations error:', error);
@@ -343,6 +388,7 @@ export const getPropertyConversations = async (req, res) => {
         });
     }
 };
+
 
 // ==========================================
 // 3. AGENT / ADMIN: ASSIGN CONVERSATION
@@ -631,6 +677,84 @@ export const unassignConversation = async (req, res) => {
         return res.status(500).json({
             success: false,
             message: 'Unable to unassign conversation.',
+        });
+    }
+};
+
+export const markConversationAsRead = async (req, res) => {
+    try {
+        const { conversationId } = req.params;
+
+        if (!mongoose.isValidObjectId(conversationId)) {
+            return res.status(400).json({
+                success: false,
+                message: 'Invalid conversation ID.',
+            });
+        }
+
+        if (!hasConversationPermission(req)) {
+            return res.status(403).json({
+                success: false,
+                message: 'You do not have permission to read conversations.',
+            });
+        }
+
+        const filter = {
+            _id: conversationId,
+            organization: req.organizationId,
+            property: req.propertyId,
+            status: 'open',
+        };
+
+        if (req.membership.role === 'agent') {
+            filter.$or = [
+                { assignedAgent: req.user._id },
+                { assignedAgent: null },
+            ];
+        } else if (req.membership.role !== 'admin') {
+            return res.status(403).json({
+                success: false,
+                message: 'Unauthorized conversation access.',
+            });
+        }
+
+        const conversation = await Conversation.findOne(filter);
+
+        if (!conversation) {
+            return res.status(404).json({
+                success: false,
+                message: 'Conversation not found or access denied.',
+            });
+        }
+
+        const lastReadAt = new Date();
+
+        await ConversationRead.findOneAndUpdate(
+            {
+                conversation: conversation._id,
+                user: req.user._id,
+            },
+            {
+                $set: { lastReadAt },
+            },
+            {
+                upsert: true,
+                new: true,
+                runValidators: true,
+            }
+        );
+
+        return res.status(200).json({
+            success: true,
+            message: 'Conversation marked as read.',
+            lastReadAt,
+        });
+    } catch (error) {
+        console.error('Mark conversation as read error:', error);
+
+        return res.status(500).json({
+            success: false,
+            message: 'Unable to mark conversation as read.',
         });
     }
 };
