@@ -918,25 +918,49 @@ const handleTyping = async (
 
         let targetRoom;
 
+        // VISITOR TYPING
         if (socket.data.role === 'visitor') {
             if (!validateVisitorConversation(socket, conversation)) {
                 return;
             }
 
-            targetRoom = conversation.assignedAgent
-                ? getAgentRoom(conversation.assignedAgent.toString())
-                : getPropertyRoom(
+            if (conversation.assignedAgent) {
+                const assignedAgentRoom = getAgentRoom(
+                    conversation.assignedAgent.toString()
+                );
+
+                const adminRoom = getAdminRoom(
                     socket.data.organizationId,
                     socket.data.propertyId
                 );
 
+                // Notify assigned agent and admins.
+                socket
+                    .to(assignedAgentRoom)
+                    .to(adminRoom)
+                    .emit('typing:update', {
+                        conversationId,
+                        role: socket.data.role,
+                        isTyping,
+                    });
+
+                return;
+            }
+
+            // Unassigned conversation: notify property agents.
+            targetRoom = getPropertyRoom(
+                socket.data.organizationId,
+                socket.data.propertyId
+            );
+
+        // AGENT TYPING
         } else if (socket.data.role === 'agent') {
-            // Only assigned agent and admin may send typing events.
             if (!canAgentAccessConversation(socket, conversation)) {
                 return;
             }
 
             targetRoom = visitorRoom;
+
         } else {
             return;
         }
@@ -949,6 +973,7 @@ const handleTyping = async (
                 isTyping,
             }
         );
+
     } catch (error) {
         console.error(
             'Typing event error:',

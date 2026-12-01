@@ -30,7 +30,6 @@ import SettingsPage from './pages/settings/SettingsPage';
 import SocketTestPage from './pages/SocketTestPage';
 import VisitorSocketTestPage from './pages/VisitorSocketTestPage';
 
-import WidgetPreviewPage from './pages/WidgetPreviewPage';
 
 function App() {
     return (
@@ -67,10 +66,7 @@ function App() {
                         />
 
                         {/* Public Widget Preview */}
-                        <Route
-                            path="/widget-preview/:publicKey"
-                            element={<WidgetPreviewPage />}
-                        />
+                        
 
                         {/* Protected Dashboard Routes */}
                         <Route element={<ProtectedRoute />}>
