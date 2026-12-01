@@ -507,81 +507,46 @@ const joinConversation = async (socket, conversationId) => {
 // PUSH NOTIFICATION HELPER
 // ==========================================
 
-const notifyAgentsAboutVisitorMessage = async ({
-    conversation,
-}) => {
+const notifyAgentsAboutVisitorMessage = async ({ conversation }) => {
     try {
-        let recipientIds = [];
-
-        if (conversation.assignedAgent) {
-            const membership = await PropertyMember.findOne({
-                user: conversation.assignedAgent,
-                organization: conversation.organization,
-                property: conversation.property,
-                role: 'agent',
-                status: 'active',
-                'permissions.manageConversations': true,
-            }).populate({
-                path: 'user',
-                match: { status: 'active' },
-                select: '_id',
-            });
-
-            if (membership?.user?._id) {
-                recipientIds = [membership.user._id];
-            }
-        } else {
-            // Unassigned conversations can be claimed by any eligible agent.
-            const memberships = await PropertyMember.find({
-                organization: conversation.organization,
-                property: conversation.property,
-                role: 'agent',
-                status: 'active',
-                'permissions.manageConversations': true,
-            }).populate({
-                path: 'user',
-                match: { status: 'active' },
-                select: '_id',
-            });
-
-            recipientIds = memberships
-                .filter((membership) => membership.user?._id)
-                .map((membership) => membership.user._id);
-        }
-
-        if (recipientIds.length === 0) {
+        // Do not send push notifications until an agent is assigned.
+        if (!conversation.assignedAgent) {
             return;
         }
 
-        // Do not expose message content to unassigned agents.
-        const notificationMessage = conversation.assignedAgent
-            ? 'You have received a new visitor message.'
-            : 'A visitor is waiting for an agent to accept the conversation.';
+        const membership = await PropertyMember.findOne({
+            user: conversation.assignedAgent,
+            organization: conversation.organization,
+            property: conversation.property,
+            role: 'agent',
+            status: 'active',
+            'permissions.manageConversations': true,
+        }).populate({
+            path: 'user',
+            match: { status: 'active' },
+            select: '_id',
+        });
 
-        const results = await Promise.allSettled(
-            recipientIds.map((userId) =>
-                sendPushNotification({
-                    userId,
-                    propertyId: conversation.property,
-                    title: 'New visitor message',
-                    message: notificationMessage,
-                    url: '/agent/dashboard',
-                })
-            )
-        );
+        // Notify only the assigned, active agent.
+        if (!membership?.user?._id) {
+            return;
+        }
 
-        console.log('Visitor push notification results:', {
-            recipients: recipientIds.length,
-            successful: results.filter(
-                (result) => result.status === 'fulfilled'
-            ).length,
-            failed: results.filter(
-                (result) => result.status === 'rejected'
-            ).length,
+        const result = await sendPushNotification({
+            userId: membership.user._id,
+            propertyId: conversation.property,
+            title: 'New visitor message',
+            message: 'You have received a new visitor message.',
+            url: '/agent/dashboard',
+        });
+
+        console.log('Assigned agent push notification result:', {
+            agentId: membership.user._id.toString(),
+            ...result,
         });
     } catch (error) {
         console.error(
-            'Push notification error:',
+            'Assigned agent push notification error:',
             error.message
         );
     }
