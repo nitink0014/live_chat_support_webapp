@@ -37,7 +37,7 @@ import { useProperty } from '../context/PropertyContext';
 
 import {
     connectAgentSocket,
-    disconnectSocket,
+    disconnectAgentSocket,
 } from '../services/socket';
 
 import {
@@ -194,6 +194,7 @@ const DashboardLayout = () => {
 
     const pageTitle = getPageTitle(location.pathname);
 
+    // Count unread notifications.
     const unreadNotificationCount =
         inAppNotifications.filter(
             (notification) => !notification.read
@@ -220,57 +221,114 @@ const DashboardLayout = () => {
                 'Agent socket connection error:',
                 error
             );
+
             return;
         }
 
-        // Receive visitor messages for in-app notifications.
-        const handleVisitorNotification = (message) => {
-            if (!message || !message.conversationId) return;
+        // Socket connection debugging.
+        const handleSocketConnect = () => {
+            console.log(
+                'Agent socket connected:',
+                agentSocket.id
+            );
 
-            if (message.senderType !== 'visitor') return;
+            console.log(
+                'Connected property:',
+                propertyId
+            );
+        };
+
+        const handleSocketConnectError = (error) => {
+            console.error(
+                'Agent socket connection failed:',
+                error.message
+            );
+        };
+
+        // Receive visitor message notifications.
+        const handleVisitorNotification = (data) => {
+            console.log(
+                'Visitor notification received:',
+                data
+            );
+
+            if (!data?.conversationId) {
+                console.warn(
+                    'Notification missing conversationId:',
+                    data
+                );
+
+                return;
+            }
 
             const currentUserId = String(
                 user?._id || user?.id || ''
             );
 
-            // Assigned conversations should notify only
-            // their assigned agent.
+            const currentRole = String(
+                role || ''
+            ).toLowerCase();
+
+            const assignedAgentId = String(
+                data.assignedAgentId || ''
+            );
+
+            // Regular agents should only receive notifications
+            // for conversations assigned to them.
+            //
+            // Admins can receive notifications for all
+            // assigned conversations in their property.
             if (
-                message.isAssigned &&
-                message.assignedAgentId &&
-                String(message.assignedAgentId) !== currentUserId
+                data.isAssigned &&
+                assignedAgentId &&
+                currentRole !== 'admin' &&
+                assignedAgentId !== currentUserId
             ) {
                 return;
             }
 
-            const notification = {
-                id:
-                    message._id ||
-                    `${message.conversationId}-${Date.now()}`,
+            // Backend sends assigned message data inside
+            // data.message, while unassigned notifications
+            // may contain only conversation metadata.
+            const messageContent =
+                data.message?.content ||
+                data.content ||
+                'A visitor has sent a new message.';
 
-                conversationId: message.conversationId,
+            const messageCreatedAt =
+                data.message?.createdAt ||
+                data.createdAt ||
+                new Date().toISOString();
+
+            const notification = {
+                id: `${data.conversationId}-${Date.now()}`,
+
+                conversationId: data.conversationId,
 
                 title:
-                    message.isAssigned && message.visitorName
-                        ? message.visitorName
-                        : 'New visitor message',
+                    data.visitorName ||
+                    'New visitor message',
 
-                message:
-                    message.content || 'New visitor message',
+                message: messageContent,
 
-                createdAt:
-                    message.createdAt ||
-                    new Date().toISOString(),
+                createdAt: messageCreatedAt,
 
                 read: false,
             };
 
             setInAppNotifications((previous) => {
+                // Prevent duplicate unread notifications
+                // for the same conversation.
                 const alreadyExists = previous.some(
-                    (item) => item.id === notification.id
+                    (item) =>
+                        String(item.conversationId) ===
+                            String(data.conversationId) &&
+                        !item.read
                 );
 
-                if (alreadyExists) return previous;
+                if (alreadyExists) {
+                    return previous;
+                }
 
                 return [
                     notification,
@@ -280,25 +338,49 @@ const DashboardLayout = () => {
         };
 
         agentSocket.on(
+            'connect',
+            handleSocketConnect
+        );
+
+        agentSocket.on(
+            'connect_error',
+            handleSocketConnectError
+        );
+
+        agentSocket.on(
             'notification:visitor-message',
             handleVisitorNotification
         );
 
+        // Handle an already-connected socket.
+        if (agentSocket.connected) {
+            handleSocketConnect();
+        }
+
         return () => {
+            agentSocket.off(
+                'connect',
+                handleSocketConnect
+            );
+
+            agentSocket.off(
+                'connect_error',
+                handleSocketConnectError
+            );
+
             agentSocket.off(
                 'notification:visitor-message',
                 handleVisitorNotification
             );
 
-            // This layout owns the agent socket.
-            // Disconnect when property changes or layout unmounts.
-            disconnectSocket();
+            disconnectAgentSocket();
         };
 
     }, [
         selectedProperty?.propertyId,
         user?._id,
         user?.id,
+        role,
     ]);
 
     // ======================================
@@ -432,6 +514,7 @@ const DashboardLayout = () => {
             setNotificationMessage(
                 'Please select a property first.'
             );
+
             return;
         }
 
@@ -625,6 +708,7 @@ const DashboardLayout = () => {
                                     size={14}
                                     className="mt-0.5 shrink-0"
                                 />
+
                                 <span>{propertiesError}</span>
                             </div>
                         )}
@@ -670,7 +754,17 @@ const DashboardLayout = () => {
                                             }
                                         >
                                             <Icon size={18} />
-                                            {item.name}
+
+                                            <span>{item.name}</span>
+
+                                            {item.name === 'Inbox' &&
+                                                unreadNotificationCount > 0 && (
+                                                    <span
+                                                        className="ml-auto h-2.5 w-2.5 shrink-0 rounded-full bg-rose-500"
+                                                        aria-label={`${unreadNotificationCount} unread notifications`}
+                                                        title={`${unreadNotificationCount} unread notifications`}
+                                                    />
+                                                )}
                                         </NavLink>
                                     );
                                 })}

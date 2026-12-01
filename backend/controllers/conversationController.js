@@ -9,8 +9,7 @@ import Organization from '../models/Organization.js';
 import PropertyMember from '../models/PropertyMember.js';
 
 import { isAllowedWidgetOrigin } from '../utils/widgetOrigin.js';
-
-// ==========================================
+import { revokeAgentConversationAccess } from '../sockets/socketServer.js';// ==========================================
 // HELPER: BROADCAST ASSIGNMENT UPDATE
 // ==========================================
 
@@ -58,7 +57,6 @@ const getActiveWidgetContext = async (req) => {
         };
     }
 
-    // Reject inactive and deleted properties.
     const property = await Property.findOne({
         _id: widget.property,
         organization: widget.organization,
@@ -105,6 +103,14 @@ const getActiveWidgetContext = async (req) => {
 };
 
 // ==========================================
+// HELPER: CHECK CONVERSATION PERMISSION
+// ==========================================
+
+const hasConversationPermission = (req) => {
+    return req.membership?.permissions?.manageConversations === true;
+};
+
+// ==========================================
 // 1. VISITOR: CREATE OR GET CONVERSATION
 // ==========================================
 
@@ -144,11 +150,11 @@ export const createOrGetConversation = async (req, res) => {
         if (!visitor) {
             return res.status(404).json({
                 success: false,
-                message: 'Visitor not found. Track the visitor before starting a conversation.',
+                message:
+                    'Visitor not found. Track the visitor before starting a conversation.',
             });
         }
 
-        // Find existing open conversation.
         const existingConversation = await Conversation.findOne({
             organization: widget.organization,
             property: property._id,
@@ -165,12 +171,12 @@ export const createOrGetConversation = async (req, res) => {
             });
         }
 
-        // Create new conversation.
         const conversation = await Conversation.create({
             organization: widget.organization,
             property: property._id,
             widget: widget._id,
             visitor: visitor._id,
+            assignedAgent: null,
             status: 'open',
             lastMessage: '',
             lastMessageSenderType: null,
@@ -182,9 +188,7 @@ export const createOrGetConversation = async (req, res) => {
             message: 'Conversation created successfully.',
             conversation,
         });
-
     } catch (error) {
-        // Recover if another request creates the conversation simultaneously.
         if (error.code === 11000) {
             try {
                 const { visitorId } = req.body;
@@ -219,12 +223,12 @@ export const createOrGetConversation = async (req, res) => {
                     if (conversation) {
                         return res.status(200).json({
                             success: true,
-                            message: 'Open conversation retrieved successfully.',
+                            message:
+                                'Open conversation retrieved successfully.',
                             conversation,
                         });
                     }
                 }
-
             } catch (duplicateError) {
                 console.error(
                     'Duplicate conversation recovery error:',
@@ -243,19 +247,22 @@ export const createOrGetConversation = async (req, res) => {
 };
 
 // ==========================================
-// 2. AGENT: GET PROPERTY CONVERSATIONS
+// 2. AGENT / ADMIN: GET PROPERTY CONVERSATIONS
 // ==========================================
 
 export const getPropertyConversations = async (req, res) => {
     try {
-        if (!req.membership.permissions.manageConversations) {
+        if (!hasConversationPermission(req)) {
             return res.status(403).json({
                 success: false,
                 message: 'You do not have permission to view conversations.',
             });
         }
 
-        const page = Math.max(1, parseInt(req.query.page, 10) || 1);
+        const page = Math.max(
+            1,
+            parseInt(req.query.page, 10) || 1
+        );
 
         const limit = Math.min(
             100,
@@ -280,16 +287,28 @@ export const getPropertyConversations = async (req, res) => {
             filter.status = req.query.status;
         }
 
-        // Agents can see:
-        // 1. Conversations assigned to themselves.
-        // 2. Conversations that are not assigned to anyone.
-        //
-        // Admins can see all conversations in the property.
+        /*
+         * ADMIN:
+         * Can see all conversations in the property.
+         *
+         * AGENT:
+         * Can see:
+         * 1. Conversations assigned to themselves.
+         * 2. Unassigned conversations they can claim.
+         *
+         * Agents cannot see conversations assigned to other agents.
+         */
+
         if (req.membership.role === 'agent') {
             filter.$or = [
                 { assignedAgent: req.user._id },
                 { assignedAgent: null },
             ];
+        } else if (req.membership.role !== 'admin') {
+            return res.status(403).json({
+                success: false,
+                message: 'Unauthorized conversation access.',
+            });
         }
 
         const [conversations, total] = await Promise.all([
@@ -315,7 +334,6 @@ export const getPropertyConversations = async (req, res) => {
             totalPages: Math.ceil(total / limit),
             conversations,
         });
-
     } catch (error) {
         console.error('Get property conversations error:', error);
 
@@ -327,7 +345,7 @@ export const getPropertyConversations = async (req, res) => {
 };
 
 // ==========================================
-// 3. AGENT: ASSIGN CONVERSATION
+// 3. AGENT / ADMIN: ASSIGN CONVERSATION
 // ==========================================
 
 export const assignConversation = async (req, res) => {
@@ -342,10 +360,10 @@ export const assignConversation = async (req, res) => {
             });
         }
 
-        const isAdmin = req.membership.role === 'admin';
-        const isAgent = req.membership.role === 'agent';
+        const isAdmin = req.membership?.role === 'admin';
+        const isAgent = req.membership?.role === 'agent';
 
-        if (!req.membership.permissions.manageConversations) {
+        if (!hasConversationPermission(req)) {
             return res.status(403).json({
                 success: false,
                 message: 'You do not have permission to assign conversations.',
@@ -354,7 +372,7 @@ export const assignConversation = async (req, res) => {
 
         let targetAgentId;
 
-        // Agent can only assign a conversation to themselves.
+        // Agents can only claim conversations for themselves.
         if (isAgent) {
             if (
                 agentId &&
@@ -362,15 +380,14 @@ export const assignConversation = async (req, res) => {
             ) {
                 return res.status(403).json({
                     success: false,
-                    message: 'Agents can only assign conversations to themselves.',
+                    message:
+                        'Agents can only assign conversations to themselves.',
                 });
             }
 
             targetAgentId = req.user._id;
-        }
-
-        // Admin can assign or reassign to another active agent.
-        else if (isAdmin) {
+        } else if (isAdmin) {
+            // Admins can assign or reassign to another active agent.
             if (!mongoose.isValidObjectId(agentId)) {
                 return res.status(400).json({
                     success: false,
@@ -386,7 +403,7 @@ export const assignConversation = async (req, res) => {
             });
         }
 
-        // Verify target belongs to this property.
+        // Confirm target agent is an active member of this property.
         const targetMembership = await PropertyMember.findOne({
             user: targetAgentId,
             organization: req.organizationId,
@@ -402,7 +419,6 @@ export const assignConversation = async (req, res) => {
             });
         }
 
-        // Verify target user account is active.
         const User = mongoose.model('User');
 
         const targetUser = await User.findOne({
@@ -417,14 +433,35 @@ export const assignConversation = async (req, res) => {
             });
         }
 
-        // Atomic assignment.
+        // Read current assignment before updating.
+        const currentConversation = await Conversation.findOne({
+            _id: conversationId,
+            organization: req.organizationId,
+            property: req.propertyId,
+            status: 'open',
+        }).select('assignedAgent');
+
+        if (!currentConversation) {
+            return res.status(404).json({
+                success: false,
+                message: 'Open conversation not found.',
+            });
+        }
+
+        const previousAgentId = currentConversation.assignedAgent
+            ? currentConversation.assignedAgent.toString()
+            : null;
+
+        // Atomic assignment prevents two agents from claiming the same chat.
         const filter = {
             _id: conversationId,
             organization: req.organizationId,
             property: req.propertyId,
             status: 'open',
+            assignedAgent: currentConversation.assignedAgent || null,
         };
 
+        // Agents can only claim an unassigned conversation.
         if (isAgent) {
             filter.assignedAgent = null;
         }
@@ -448,9 +485,22 @@ export const assignConversation = async (req, res) => {
             return res.status(409).json({
                 success: false,
                 message: isAgent
-                    ? 'This conversation is already assigned or unavailable.'
-                    : 'Open conversation not found.',
+                    ? 'This conversation has already been accepted or is unavailable.'
+                    : 'Conversation assignment changed. Please refresh and try again.',
             });
+        }
+
+        const newAgentId = targetAgentId.toString();
+
+        // Remove the previous agent's active sockets from the conversation room.
+        if (
+            previousAgentId &&
+            previousAgentId !== newAgentId
+        ) {
+            await revokeAgentConversationAccess(
+                conversationId,
+                previousAgentId
+            );
         }
 
         broadcastAssignmentUpdate(
@@ -464,7 +514,6 @@ export const assignConversation = async (req, res) => {
             message: 'Conversation assigned successfully.',
             conversation: updatedConversation,
         });
-
     } catch (error) {
         console.error('Assign conversation error:', error);
 
@@ -476,7 +525,7 @@ export const assignConversation = async (req, res) => {
 };
 
 // ==========================================
-// 4. AGENT: UNASSIGN CONVERSATION
+// 4. AGENT / ADMIN: UNASSIGN CONVERSATION
 // ==========================================
 
 export const unassignConversation = async (req, res) => {
@@ -490,25 +539,43 @@ export const unassignConversation = async (req, res) => {
             });
         }
 
-        const isAdmin = req.membership.role === 'admin';
-        const isAgent = req.membership.role === 'agent';
+        const isAdmin = req.membership?.role === 'admin';
+        const isAgent = req.membership?.role === 'agent';
 
-        if (!req.membership.permissions.manageConversations) {
+        if (!hasConversationPermission(req)) {
             return res.status(403).json({
                 success: false,
-                message: 'You do not have permission to unassign conversations.',
+                message:
+                    'You do not have permission to unassign conversations.',
             });
         }
+
+        const currentConversation = await Conversation.findOne({
+            _id: conversationId,
+            organization: req.organizationId,
+            property: req.propertyId,
+            status: 'open',
+        }).select('assignedAgent');
+
+        if (!currentConversation || !currentConversation.assignedAgent) {
+            return res.status(404).json({
+                success: false,
+                message: 'Assigned conversation not found.',
+            });
+        }
+
+        const previousAgentId =
+            currentConversation.assignedAgent.toString();
 
         const filter = {
             _id: conversationId,
             organization: req.organizationId,
             property: req.propertyId,
             status: 'open',
-            assignedAgent: { $ne: null },
+            assignedAgent: currentConversation.assignedAgent,
         };
 
-        // Agents can only unassign their own conversations.
+        // Agents can unassign only their own conversations.
         if (isAgent) {
             filter.assignedAgent = req.user._id;
         } else if (!isAdmin) {
@@ -534,11 +601,18 @@ export const unassignConversation = async (req, res) => {
             .populate('visitor', 'name email isOnline lastSeen');
 
         if (!updatedConversation) {
-            return res.status(404).json({
+            return res.status(409).json({
                 success: false,
-                message: 'Conversation not found or you cannot unassign it.',
+                message:
+                    'Conversation assignment changed or you cannot unassign it.',
             });
         }
+
+        // Immediately remove the previous agent's active sockets.
+        await revokeAgentConversationRoom(
+            conversationId,
+            previousAgentId
+        );
 
         broadcastAssignmentUpdate(
             req,
@@ -551,7 +625,6 @@ export const unassignConversation = async (req, res) => {
             message: 'Conversation unassigned successfully.',
             conversation: updatedConversation,
         });
-
     } catch (error) {
         console.error('Unassign conversation error:', error);
 

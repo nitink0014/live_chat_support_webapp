@@ -25,10 +25,7 @@ import {
 } from 'lucide-react';
 
 import api from '../../services/api';
-
-import {
-    connectAgentSocket,
-} from '../../services/socket';
+import { connectAgentSocket } from '../../services/socket';
 
 import { useProperty } from '../../context/PropertyContext';
 import { useAuth } from '../../context/AuthContext';
@@ -84,10 +81,6 @@ const getConversationFromResponse = (response) => {
 
 const TypingIndicator = () => (
     <div className="flex items-end gap-2">
-        <div className="flex h-8 w-8 items-center justify-center rounded-full bg-indigo-50 text-xs font-semibold text-indigo-600">
-            V
-        </div>
-
         <div className="rounded-2xl rounded-bl-md border border-slate-200 bg-white px-4 py-3 shadow-sm">
             <div className="flex items-center gap-1">
                 <span className="h-2 w-2 animate-bounce rounded-full bg-indigo-400" />
@@ -117,7 +110,9 @@ const InboxPage = () => {
 
     const { user } = useAuth();
 
-    const currentUserId = user?._id || user?.id || null;
+    const currentUserId = String(
+        user?._id || user?.id || ''
+    );
 
     const isAdmin = role === 'admin';
     const isAgent = role === 'agent';
@@ -125,8 +120,18 @@ const InboxPage = () => {
     const canManageConversations =
         permissions?.manageConversations === true;
 
+    // ==========================================
+    // REFS
+    // ==========================================
+
     const socketRef = useRef(null);
+
     const selectedConversationRef = useRef(null);
+
+    // IMPORTANT:
+    // Keeps the latest conversations available to socket handlers
+    // without restarting the socket connection effect.
+    const conversationsRef = useRef([]);
 
     const typingTimeoutRef = useRef(null);
     const isTypingRef = useRef(false);
@@ -137,7 +142,14 @@ const InboxPage = () => {
     const messagesContainerRef = useRef(null);
     const messagesEndRef = useRef(null);
 
+    // ==========================================
+    // STATES
+    // ==========================================
+
     const [conversations, setConversations] = useState([]);
+
+    // Keep the ref synchronized with the latest state.
+    conversationsRef.current = conversations;
 
     const [selectedConversation, setSelectedConversation] =
         useState(null);
@@ -190,34 +202,145 @@ const InboxPage = () => {
     }, [selectedConversation]);
 
     // ==========================================
+    // STOP AGENT TYPING
+    // ==========================================
+
+    const stopAgentTyping = useCallback(() => {
+        if (typingTimeoutRef.current) {
+            clearTimeout(typingTimeoutRef.current);
+            typingTimeoutRef.current = null;
+        }
+
+        const socket = socketRef.current;
+        const activeConversationId = typingConversationRef.current;
+
+        if (
+            isTypingRef.current &&
+            socket?.connected &&
+            activeConversationId
+        ) {
+            socket.emit('typing:stop', {
+                conversationId: activeConversationId,
+            });
+        }
+
+        isTypingRef.current = false;
+        typingConversationRef.current = null;
+    }, []);
+
+    // ==========================================
+    // CHECK MESSAGE ACCESS
+    // ==========================================
+
+    const canAccessMessages = useCallback(
+        (conversation) => {
+            if (!conversation) return false;
+
+            if (isAdmin) return true;
+
+            if (!isAgent) return false;
+
+            const assignedAgentId = getAgentId(
+                conversation.assignedAgent
+            );
+
+            return (
+                Boolean(assignedAgentId) &&
+                assignedAgentId === currentUserId
+            );
+        },
+        [isAdmin, isAgent, currentUserId]
+    );
+
+    // ==========================================
     // UPDATE CONVERSATION IN STATE
     // ==========================================
 
-    const applyConversationUpdate = useCallback((updatedConversation) => {
-        if (!updatedConversation?._id) return;
+    const applyConversationUpdate = useCallback(
+        (updatedConversation) => {
+            if (!updatedConversation?._id) return;
 
-        setConversations((previous) => {
-            const exists = previous.some(
-                (item) => item._id === updatedConversation._id
+            const assignedAgentId = getAgentId(
+                updatedConversation.assignedAgent
             );
 
-            if (!exists) {
-                return [updatedConversation, ...previous];
+            const shouldBeVisible =
+                isAdmin ||
+                !assignedAgentId ||
+                assignedAgentId === currentUserId;
+
+            setConversations((previous) => {
+                if (!shouldBeVisible) {
+                    return previous.filter(
+                        (item) =>
+                            String(item._id) !==
+                            String(updatedConversation._id)
+                    );
+                }
+
+                const exists = previous.some(
+                    (item) =>
+                        String(item._id) ===
+                        String(updatedConversation._id)
+                );
+
+                if (!exists) {
+                    return [
+                        updatedConversation,
+                        ...previous,
+                    ];
+                }
+
+                return previous.map((item) =>
+                    String(item._id) ===
+                    String(updatedConversation._id)
+                        ? {
+                              ...item,
+                              ...updatedConversation,
+                          }
+                        : item
+                );
+            });
+
+            setSelectedConversation((previous) => {
+                if (
+                    String(previous?._id) !==
+                    String(updatedConversation._id)
+                ) {
+                    return previous;
+                }
+
+                if (!shouldBeVisible) {
+                    return null;
+                }
+
+                return {
+                    ...previous,
+                    ...updatedConversation,
+                };
+            });
+
+            if (
+                !shouldBeVisible &&
+                String(selectedConversationRef.current?._id) ===
+                    String(updatedConversation._id)
+            ) {
+                setMessages([]);
+                setMessage('');
+                setIsVisitorTyping(false);
+                setMessageError(
+                    'This conversation has been assigned to another agent.'
+                );
+
+                stopAgentTyping();
             }
-
-            return previous.map((item) =>
-                item._id === updatedConversation._id
-                    ? { ...item, ...updatedConversation }
-                    : item
-            );
-        });
-
-        setSelectedConversation((previous) =>
-            previous?._id === updatedConversation._id
-                ? { ...previous, ...updatedConversation }
-                : previous
-        );
-    }, []);
+        },
+        [
+            isAdmin,
+            currentUserId,
+            stopAgentTyping,
+        ]
+    );
 
     // ==========================================
     // FETCH CONVERSATIONS
@@ -241,8 +364,11 @@ const InboxPage = () => {
                 if (!previous) return null;
 
                 return (
-                    list.find((item) => item._id === previous._id) ||
-                    null
+                    list.find(
+                        (item) =>
+                            String(item._id) ===
+                            String(previous._id)
+                    ) || null
                 );
             });
         } catch (err) {
@@ -279,7 +405,10 @@ const InboxPage = () => {
         if (!requestedConversation) return;
 
         setSelectedConversation((previous) => {
-            if (previous?._id === requestedConversation._id) {
+            if (
+                String(previous?._id) ===
+                String(requestedConversation._id)
+            ) {
                 return previous;
             }
 
@@ -344,6 +473,7 @@ const InboxPage = () => {
             setConversations([]);
             setAgents([]);
             setSelectedConversation(null);
+            setMessages([]);
 
             setError(
                 'Please select a property before opening Inbox.'
@@ -356,6 +486,8 @@ const InboxPage = () => {
 
         if (isAdmin) {
             fetchAgents();
+        } else {
+            setAgents([]);
         }
     }, [
         propertiesLoading,
@@ -364,33 +496,6 @@ const InboxPage = () => {
         fetchConversations,
         fetchAgents,
     ]);
-
-    // ==========================================
-    // STOP AGENT TYPING
-    // ==========================================
-
-    const stopAgentTyping = useCallback(() => {
-        if (typingTimeoutRef.current) {
-            clearTimeout(typingTimeoutRef.current);
-            typingTimeoutRef.current = null;
-        }
-
-        const socket = socketRef.current;
-        const activeConversationId = typingConversationRef.current;
-
-        if (
-            isTypingRef.current &&
-            socket?.connected &&
-            activeConversationId
-        ) {
-            socket.emit('typing:stop', {
-                conversationId: activeConversationId,
-            });
-        }
-
-        isTypingRef.current = false;
-        typingConversationRef.current = null;
-    }, []);
 
     // ==========================================
     // HANDLE MESSAGE TYPING
@@ -408,7 +513,13 @@ const InboxPage = () => {
             return;
         }
 
-        if (!socket?.connected || !conversationId) return;
+        if (
+            !socket?.connected ||
+            !conversationId ||
+            !canAccessMessages(selectedConversation)
+        ) {
+            return;
+        }
 
         if (
             typingConversationRef.current &&
@@ -490,12 +601,17 @@ const InboxPage = () => {
             const handleConnectError = (err) => {
                 if (!active) return;
 
-                console.error('Socket connection error:', err.message);
+                console.error(
+                    'Socket connection error:',
+                    err.message
+                );
 
                 setSocketConnected(false);
             };
 
+            // ==========================================
             // NEW MESSAGE EVENT
+            // ==========================================
 
             const handleNewMessage = (newMessage) => {
                 if (!active || !newMessage) return;
@@ -507,13 +623,22 @@ const InboxPage = () => {
 
                 if (!incomingConversationId) return;
 
-                if (
+                const selected =
+                    selectedConversationRef.current;
+
+                const isSelectedConversation =
                     String(incomingConversationId) ===
-                    String(selectedConversationRef.current?._id)
+                    String(selected?._id);
+
+                if (
+                    isSelectedConversation &&
+                    canAccessMessages(selected)
                 ) {
                     setMessages((previous) => {
                         const exists = previous.some(
-                            (item) => item._id === newMessage._id
+                            (item) =>
+                                String(item._id) ===
+                                String(newMessage._id)
                         );
 
                         return exists
@@ -525,59 +650,69 @@ const InboxPage = () => {
                         setIsVisitorTyping(false);
 
                         if (visitorTypingTimeoutRef.current) {
-                            clearTimeout(visitorTypingTimeoutRef.current);
+                            clearTimeout(
+                                visitorTypingTimeoutRef.current
+                            );
+
                             visitorTypingTimeoutRef.current = null;
                         }
                     }
                 }
 
-             setConversations((previous) => {
-    const exists = previous.some(
-        (conversation) =>
-            String(conversation._id) ===
-            String(incomingConversationId)
-    );
-
-    if (!exists) {
-        // A new visitor conversation has arrived.
-        // Fetch the complete conversation including visitor details.
-        fetchConversations();
-
-        return previous;
-    }
-
-    return previous.map((conversation) =>
-        String(conversation._id) ===
-        String(incomingConversationId)
-            ? {
-                  ...conversation,
-                  lastMessage: newMessage.content,
-                  lastMessageSenderType: newMessage.senderType,
-                  lastMessageAt:
-                      newMessage.createdAt ||
-                      new Date().toISOString(),
-              }
-            : conversation
-    );
-});
-
-                setSelectedConversation((previous) =>
-                    String(previous?._id) ===
-                    String(incomingConversationId)
-                        ? {
-                              ...previous,
-                              lastMessage: newMessage.content,
-                              lastMessageSenderType:
-                                  newMessage.senderType,
-                              lastMessageAt:
-                                  newMessage.createdAt ||
-                                  new Date().toISOString(),
-                          }
-                        : previous
+                // Update only existing conversation previews.
+                setConversations((previous) =>
+                    previous.map((conversation) =>
+                        String(conversation._id) ===
+                        String(incomingConversationId)
+                            ? {
+                                  ...conversation,
+                                  lastMessage: newMessage.content,
+                                  lastMessageSenderType:
+                                      newMessage.senderType,
+                                  lastMessageAt:
+                                      newMessage.createdAt ||
+                                      new Date().toISOString(),
+                              }
+                            : conversation
+                    )
                 );
+
+                if (
+                    isSelectedConversation &&
+                    canAccessMessages(selected)
+                ) {
+                    setSelectedConversation((previous) =>
+                        previous
+                            ? {
+                                  ...previous,
+                                  lastMessage: newMessage.content,
+                                  lastMessageSenderType:
+                                      newMessage.senderType,
+                                  lastMessageAt:
+                                      newMessage.createdAt ||
+                                      new Date().toISOString(),
+                              }
+                            : previous
+                    );
+                }
+
+                // IMPORTANT FIX:
+                // Read from conversationsRef instead of conversations.
+                // This avoids making the socket effect depend on state.
+                const exists = conversationsRef.current.some(
+                    (item) =>
+                        String(item._id) ===
+                        String(incomingConversationId)
+                );
+
+                if (!exists) {
+                    fetchConversations();
+                }
             };
 
+            // ==========================================
             // VISITOR TYPING EVENT
+            // ==========================================
 
             const handleTypingUpdate = (data) => {
                 if (!active || !data) return;
@@ -585,6 +720,14 @@ const InboxPage = () => {
                 if (
                     String(data.conversationId) !==
                     String(selectedConversationRef.current?._id)
+                ) {
+                    return;
+                }
+
+                if (
+                    !canAccessMessages(
+                        selectedConversationRef.current
+                    )
                 ) {
                     return;
                 }
@@ -606,7 +749,9 @@ const InboxPage = () => {
                 }
             };
 
+            // ==========================================
             // CONVERSATION UPDATE EVENT
+            // ==========================================
 
             const handleConversationUpdated = (data) => {
                 if (!active || !data?.conversationId) return;
@@ -633,10 +778,14 @@ const InboxPage = () => {
                 );
             };
 
+            // ==========================================
             // REAL-TIME ASSIGNMENT UPDATE
+            // ==========================================
 
             const handleAssignmentUpdated = (data) => {
                 if (!active || !data?.conversation) return;
+
+                const updatedConversation = data.conversation;
 
                 console.log(
                     'Real-time assignment update:',
@@ -644,8 +793,42 @@ const InboxPage = () => {
                     data.conversationId
                 );
 
-                applyConversationUpdate(data.conversation);
+                const assignedAgentId = getAgentId(
+                    updatedConversation.assignedAgent
+                );
+
+                const isAssignedToAnotherAgent =
+                    isAgent &&
+                    Boolean(assignedAgentId) &&
+                    assignedAgentId !== currentUserId;
+
+                const currentlySelected =
+                    String(
+                        selectedConversationRef.current?._id
+                    ) === String(updatedConversation._id);
+
+                if (
+                    currentlySelected &&
+                    isAssignedToAnotherAgent
+                ) {
+                    stopAgentTyping();
+
+                    setSelectedConversation(null);
+                    setMessages([]);
+                    setMessage('');
+                    setIsVisitorTyping(false);
+
+                    setMessageError(
+                        'This conversation has been assigned to another agent.'
+                    );
+                }
+
+                applyConversationUpdate(updatedConversation);
             };
+
+            // ==========================================
+            // REGISTER EVENTS
+            // ==========================================
 
             socket.on('connect', handleConnect);
             socket.on('disconnect', handleDisconnect);
@@ -667,6 +850,10 @@ const InboxPage = () => {
             if (socket.connected) {
                 handleConnect();
             }
+
+            // ==========================================
+            // CLEANUP
+            // ==========================================
 
             return () => {
                 active = false;
@@ -694,7 +881,10 @@ const InboxPage = () => {
                 }
 
                 if (visitorTypingTimeoutRef.current) {
-                    clearTimeout(visitorTypingTimeoutRef.current);
+                    clearTimeout(
+                        visitorTypingTimeoutRef.current
+                    );
+
                     visitorTypingTimeoutRef.current = null;
                 }
 
@@ -705,8 +895,6 @@ const InboxPage = () => {
                     socketRef.current = null;
                 }
 
-                // DashboardLayout owns the shared socket connection.
-
                 setSocketConnected(false);
                 setIsVisitorTyping(false);
             };
@@ -714,7 +902,8 @@ const InboxPage = () => {
             console.error('Socket initialization error:', err);
 
             setError(
-                err.message || 'Unable to connect to chat server.'
+                err.message ||
+                'Unable to connect to chat server.'
             );
 
             return () => {
@@ -726,6 +915,10 @@ const InboxPage = () => {
         selectedPropertyId,
         fetchConversations,
         applyConversationUpdate,
+        canAccessMessages,
+        isAgent,
+        currentUserId,
+        stopAgentTyping,
     ]);
 
     // ==========================================
@@ -733,7 +926,13 @@ const InboxPage = () => {
     // ==========================================
 
     const assignConversation = async (agentId) => {
-        if (!conversationId || !agentId || assignmentLoading) return;
+        if (
+            !conversationId ||
+            !agentId ||
+            assignmentLoading
+        ) {
+            return;
+        }
 
         if (!canManageConversations) {
             setAssignmentError(
@@ -757,6 +956,8 @@ const InboxPage = () => {
             if (updatedConversation) {
                 applyConversationUpdate(updatedConversation);
             }
+
+            await fetchConversations();
         } catch (err) {
             console.error('Assign conversation error:', err);
 
@@ -765,7 +966,7 @@ const InboxPage = () => {
                 'Unable to assign this conversation.'
             );
 
-            fetchConversations();
+            await fetchConversations();
         } finally {
             setAssignmentLoading(false);
         }
@@ -776,7 +977,11 @@ const InboxPage = () => {
     // ==========================================
 
     const acceptChat = async () => {
-        if (!isAgent || !currentUserId || !selectedConversation) {
+        if (
+            !isAgent ||
+            !currentUserId ||
+            !selectedConversation
+        ) {
             return;
         }
 
@@ -818,6 +1023,8 @@ const InboxPage = () => {
             if (updatedConversation) {
                 applyConversationUpdate(updatedConversation);
             }
+
+            await fetchConversations();
         } catch (err) {
             console.error('Unassign conversation error:', err);
 
@@ -826,7 +1033,7 @@ const InboxPage = () => {
                 'Unable to unassign this conversation.'
             );
 
-            fetchConversations();
+            await fetchConversations();
         } finally {
             setAssignmentLoading(false);
         }
@@ -839,6 +1046,17 @@ const InboxPage = () => {
     useEffect(() => {
         if (!conversationId) {
             setMessages([]);
+            setMessagesLoading(false);
+            return;
+        }
+
+        const canViewMessages =
+            canAccessMessages(selectedConversation);
+
+        if (!canViewMessages) {
+            setMessages([]);
+            setMessagesLoading(false);
+            setMessageError('');
             return;
         }
 
@@ -860,25 +1078,14 @@ const InboxPage = () => {
                     [];
 
                 if (!cancelled) {
-                    setMessages((previous) => {
-                        const combined = [...messageList];
-
-                        previous.forEach((item) => {
-                            const exists = combined.some(
-                                (existing) =>
-                                    existing._id === item._id
-                            );
-
-                            if (!exists) combined.push(item);
-                        });
-
-                        return combined;
-                    });
+                    setMessages(messageList);
                 }
             } catch (err) {
                 console.error('Fetch messages error:', err);
 
                 if (!cancelled) {
+                    setMessages([]);
+
                     setMessageError(
                         err.response?.data?.message ||
                         'Unable to load messages.'
@@ -896,7 +1103,11 @@ const InboxPage = () => {
         return () => {
             cancelled = true;
         };
-    }, [conversationId]);
+    }, [
+        conversationId,
+        selectedConversation?.assignedAgent,
+        canAccessMessages,
+    ]);
 
     // ==========================================
     // AUTO-SCROLL TO LATEST MESSAGE / TYPING
@@ -925,24 +1136,46 @@ const InboxPage = () => {
     useEffect(() => {
         const socket = socketRef.current;
 
-        if (!socket || !socketConnected || !conversationId) return;
+        if (
+            !socket ||
+            !socketConnected ||
+            !conversationId
+        ) {
+            return;
+        }
+
+        const canViewMessages =
+            canAccessMessages(selectedConversation);
+
+        if (!canViewMessages) {
+            setMessages([]);
+            return;
+        }
 
         socket.emit(
             'conversation:join',
             { conversationId },
             (response) => {
                 if (!response?.success) {
+                    setMessages([]);
+
                     setMessageError(
                         response?.message ||
-                        'Unable to join this conversation.'
+                        'Unable to access this conversation.'
                     );
+
                     return;
                 }
 
                 setMessageError('');
             }
         );
-    }, [conversationId, socketConnected]);
+    }, [
+        conversationId,
+        socketConnected,
+        selectedConversation?.assignedAgent,
+        canAccessMessages,
+    ]);
 
     // ==========================================
     // FILTER AND SEARCH
@@ -980,7 +1213,7 @@ const InboxPage = () => {
                     (activeFilter === 'unassigned' &&
                         !assignedAgentId) ||
                     (activeFilter === 'my' &&
-                        assignedAgentId === String(currentUserId));
+                        assignedAgentId === currentUserId);
             }
 
             return (
@@ -1006,11 +1239,22 @@ const InboxPage = () => {
 
         if (!content || !conversationId || sending) return;
 
+        if (!canAccessMessages(selectedConversation)) {
+            setMessageError(
+                'You no longer have access to this conversation.'
+            );
+            setMessages([]);
+            return;
+        }
+
         const assignedAgentId = getAgentId(
             selectedConversation.assignedAgent
         );
 
-        if (isAgent && assignedAgentId !== String(currentUserId)) {
+        if (
+            isAgent &&
+            assignedAgentId !== currentUserId
+        ) {
             setMessageError(
                 'Accept this conversation before sending a reply.'
             );
@@ -1054,7 +1298,9 @@ const InboxPage = () => {
                     if (savedMessage) {
                         setMessages((previous) => {
                             const exists = previous.some(
-                                (item) => item._id === savedMessage._id
+                                (item) =>
+                                    String(item._id) ===
+                                    String(savedMessage._id)
                             );
 
                             return exists
@@ -1067,7 +1313,8 @@ const InboxPage = () => {
 
                     setConversations((previous) =>
                         previous.map((conversation) =>
-                            conversation._id === conversationId
+                            String(conversation._id) ===
+                            String(conversationId)
                                 ? {
                                       ...conversation,
                                       lastMessage: content,
@@ -1081,7 +1328,8 @@ const InboxPage = () => {
                     );
 
                     setSelectedConversation((previous) =>
-                        previous?._id === conversationId
+                        String(previous?._id) ===
+                        String(conversationId)
                             ? {
                                   ...previous,
                                   lastMessage: content,
@@ -1114,6 +1362,7 @@ const InboxPage = () => {
     const selectConversation = (conversation) => {
         stopAgentTyping();
 
+        setMessages([]);
         setMessage('');
         setAssignmentError('');
         setMessageError('');
@@ -1136,7 +1385,7 @@ const InboxPage = () => {
     );
 
     const isAssignedToMe =
-        selectedAgentId === String(currentUserId);
+        selectedAgentId === currentUserId;
 
     const canReply =
         isAdmin || (isAgent && isAssignedToMe);
@@ -1196,8 +1445,6 @@ const InboxPage = () => {
                     selectedConversation ? 'hidden' : 'flex'
                 }`}
             >
-                {/* SIDEBAR HEADER */}
-
                 <div className="shrink-0 border-b border-slate-100 px-5 pb-4 pt-5">
                     <div className="flex items-center justify-between">
                         <div>
@@ -1240,7 +1487,10 @@ const InboxPage = () => {
                             <button
                                 onClick={() => {
                                     fetchConversations();
-                                    if (isAdmin) fetchAgents();
+
+                                    if (isAdmin) {
+                                        fetchAgents();
+                                    }
                                 }}
                                 disabled={loading}
                                 title="Refresh conversations"
@@ -1253,8 +1503,6 @@ const InboxPage = () => {
                             </button>
                         </div>
                     </div>
-
-                    {/* FILTERS */}
 
                     <div className="mt-5 flex gap-1 rounded-xl bg-slate-100/80 p-1">
                         {filters.map((filter) => (
@@ -1271,8 +1519,6 @@ const InboxPage = () => {
                             </button>
                         ))}
                     </div>
-
-                    {/* SEARCH */}
 
                     <div className="mt-4 flex items-center gap-2 rounded-xl border border-slate-200 bg-slate-50/70 px-3.5 py-3 transition focus-within:border-indigo-300 focus-within:bg-white focus-within:ring-4 focus-within:ring-indigo-50">
                         <Search
@@ -1299,8 +1545,6 @@ const InboxPage = () => {
                         )}
                     </div>
 
-                    {/* STATS */}
-
                     <div className="mt-4 flex items-center justify-between">
                         <p className="text-xs font-medium text-slate-500">
                             {filteredConversations.length} conversations
@@ -1315,8 +1559,6 @@ const InboxPage = () => {
                         </div>
                     </div>
                 </div>
-
-                {/* CONVERSATION LIST */}
 
                 <div className="min-h-0 flex-1 overflow-y-auto">
                     {loading ? (
@@ -1683,7 +1925,20 @@ const InboxPage = () => {
                                 </span>
                             </div>
 
-                            {messagesLoading ? (
+                            {!canAccessMessages(selectedConversation) ? (
+                                <div className="shrink-0 py-12 text-center">
+                                    <MessageSquare
+                                        size={28}
+                                        className="mx-auto text-slate-300"
+                                    />
+
+                                    <p className="mt-3 text-sm font-medium text-slate-600">
+                                        {selectedConversation.assignedAgent
+                                            ? 'This conversation belongs to another agent.'
+                                            : 'Accept this conversation to view its messages.'}
+                                    </p>
+                                </div>
+                            ) : messagesLoading ? (
                                 <div className="shrink-0 space-y-4">
                                     <div className="flex animate-pulse justify-start">
                                         <div className="h-16 w-48 rounded-2xl bg-slate-200/70" />
@@ -1762,11 +2017,12 @@ const InboxPage = () => {
                                 })
                             )}
 
-                            {isVisitorTyping && (
-                                <div className="shrink-0">
-                                    <TypingIndicator />
-                                </div>
-                            )}
+                            {isVisitorTyping &&
+                                canAccessMessages(selectedConversation) && (
+                                    <div className="shrink-0">
+                                        <TypingIndicator />
+                                    </div>
+                                )}
 
                             <div
                                 ref={messagesEndRef}
@@ -1793,7 +2049,9 @@ const InboxPage = () => {
                             ) : !canReply ? (
                                 <div className="rounded-xl border border-amber-100 bg-amber-50/70 p-4 text-center">
                                     <p className="text-sm font-medium text-amber-800">
-                                        Accept this conversation to start replying.
+                                        {selectedConversation.assignedAgent
+                                            ? 'This conversation belongs to another agent.'
+                                            : 'Accept this conversation to start replying.'}
                                     </p>
 
                                     {isAgent &&

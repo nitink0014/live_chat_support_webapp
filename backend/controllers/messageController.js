@@ -40,6 +40,7 @@ const getActiveWidgetContext = async (req) => {
         _id: widget.property,
         organization: widget.organization,
         status: 'active',
+        isDeleted: { $ne: true },
     });
 
     if (!property) {
@@ -61,7 +62,6 @@ const getActiveWidgetContext = async (req) => {
         };
     }
 
-    // Validate customer website domain using shared utility
     const isAllowed = isAllowedWidgetOrigin(
         req.get('origin'),
         property.allowedDomains
@@ -74,7 +74,11 @@ const getActiveWidgetContext = async (req) => {
         };
     }
 
-    return { widget, property };
+    return {
+        widget,
+        property,
+        organization,
+    };
 };
 
 // ==========================================
@@ -82,16 +86,36 @@ const getActiveWidgetContext = async (req) => {
 // ==========================================
 
 const canAccessConversation = (req, conversation) => {
-    // Admin can access every conversation in their property
-    if (req.membership?.role === 'admin') {
+    // Only admins and agents are allowed through this helper.
+    const role = req.membership?.role;
+
+    // Admin can access all conversations in their property.
+    if (role === 'admin') {
         return true;
     }
 
-    // Regular agents can access only conversations assigned to them
+    // Other roles cannot access agent conversations.
+    if (role !== 'agent') {
+        return false;
+    }
+
+    // Agents can access only conversations currently assigned to them.
+    if (!conversation.assignedAgent || !req.user?._id) {
+        return false;
+    }
+
     return (
-        conversation.assignedAgent &&
-        conversation.assignedAgent.toString() === req.user._id.toString()
+        conversation.assignedAgent.toString() ===
+        req.user._id.toString()
     );
+};
+
+// ==========================================
+// HELPER: CHECK CONVERSATION PERMISSION
+// ==========================================
+
+const hasConversationPermission = (req) => {
+    return req.membership?.permissions?.manageConversations === true;
 };
 
 // ==========================================
@@ -114,7 +138,8 @@ export const sendVisitorMessage = async (req, res) => {
         ) {
             return res.status(400).json({
                 success: false,
-                message: 'Valid visitor ID and conversation ID are required.',
+                message:
+                    'Valid visitor ID and conversation ID are required.',
             });
         }
 
@@ -125,14 +150,15 @@ export const sendVisitorMessage = async (req, res) => {
         ) {
             return res.status(400).json({
                 success: false,
-                message: 'Message must be between 1 and 10000 characters.',
+                message:
+                    'Message must be between 1 and 10000 characters.',
             });
         }
 
         const context = await getActiveWidgetContext(req);
 
         if (context.error) {
-            return res.status(context.status || 400).json({
+            return res.status(context.status).json({
                 success: false,
                 message: context.error,
             });
@@ -211,15 +237,16 @@ export const sendVisitorMessage = async (req, res) => {
 };
 
 // ==========================================
-// 2. AGENT RETRIEVES CONVERSATION MESSAGES
+// 2. AGENT / ADMIN: GET CONVERSATION MESSAGES
 // ==========================================
 
 export const getConversationMessages = async (req, res) => {
     try {
-        if (!req.membership?.permissions?.manageConversations) {
+        if (!hasConversationPermission(req)) {
             return res.status(403).json({
                 success: false,
-                message: 'You do not have permission to view conversations.',
+                message:
+                    'You do not have permission to view conversations.',
             });
         }
 
@@ -245,11 +272,22 @@ export const getConversationMessages = async (req, res) => {
             });
         }
 
-        // Prevent agents from viewing another agent's messages
+        /*
+         * ADMIN:
+         * Can view messages for every conversation in this property.
+         *
+         * AGENT:
+         * Can view messages only if currently assigned.
+         *
+         * UNASSIGNED:
+         * No agent can view messages until someone accepts it.
+         */
+
         if (!canAccessConversation(req, conversation)) {
             return res.status(403).json({
                 success: false,
-                message: 'This conversation is assigned to another agent or is not assigned yet.',
+                message:
+                    'You cannot access these messages. Accept the conversation if it is unassigned, or wait until it is assigned to you.',
             });
         }
 
@@ -303,7 +341,7 @@ export const getVisitorConversationMessages = async (req, res) => {
         const context = await getActiveWidgetContext(req);
 
         if (context.error) {
-            return res.status(context.status || 400).json({
+            return res.status(context.status).json({
                 success: false,
                 message: context.error,
             });
@@ -371,15 +409,16 @@ export const getVisitorConversationMessages = async (req, res) => {
 };
 
 // ==========================================
-// 4. AGENT SENDS A MESSAGE
+// 4. AGENT / ADMIN: SEND A MESSAGE
 // ==========================================
 
 export const sendAgentMessage = async (req, res) => {
     try {
-        if (!req.membership?.permissions?.manageConversations) {
+        if (!hasConversationPermission(req)) {
             return res.status(403).json({
                 success: false,
-                message: 'You do not have permission to send messages.',
+                message:
+                    'You do not have permission to send messages.',
             });
         }
 
@@ -400,7 +439,8 @@ export const sendAgentMessage = async (req, res) => {
         ) {
             return res.status(400).json({
                 success: false,
-                message: 'Message must be between 1 and 10000 characters.',
+                message:
+                    'Message must be between 1 and 10000 characters.',
             });
         }
 
@@ -418,11 +458,17 @@ export const sendAgentMessage = async (req, res) => {
             });
         }
 
-        // Prevent agents from replying to another agent's conversation
+        /*
+         * Admin can reply to any conversation.
+         * Agent can reply only to their currently assigned conversation.
+         * An agent must accept an unassigned conversation first.
+         */
+
         if (!canAccessConversation(req, conversation)) {
             return res.status(403).json({
                 success: false,
-                message: 'You cannot reply to this conversation. Claim it first or wait until it is assigned to you.',
+                message:
+                    'You cannot reply to this conversation. Accept it first if it is unassigned, or wait until it is assigned to you.',
             });
         }
 
