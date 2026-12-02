@@ -507,46 +507,88 @@ const joinConversation = async (socket, conversationId) => {
 // PUSH NOTIFICATION HELPER
 // ==========================================
 
+
 const notifyAgentsAboutVisitorMessage = async ({ conversation }) => {
     try {
-        // Do not send push notifications until an agent is assigned.
-        if (!conversation.assignedAgent) {
+        let recipients = [];
+
+        // CASE 1: Assigned conversation
+        // Notify only the assigned agent.
+        if (conversation.assignedAgent) {
+            const membership = await PropertyMember.findOne({
+                user: conversation.assignedAgent,
+                organization: conversation.organization,
+                property: conversation.property,
+                role: 'agent',
+                status: 'active',
+                'permissions.manageConversations': true,
+            }).populate({
+                path: 'user',
+                match: { status: 'active' },
+                select: '_id',
+            });
+
+            if (membership?.user?._id) {
+                recipients.push(membership.user._id);
+            }
+        }
+
+        // CASE 2: Unassigned conversation
+        // Notify all active agents and admins of this property.
+        else {
+            const memberships = await PropertyMember.find({
+                organization: conversation.organization,
+                property: conversation.property,
+                role: { $in: ['admin', 'agent'] },
+                status: 'active',
+            }).populate({
+                path: 'user',
+                match: { status: 'active' },
+                select: '_id',
+            });
+
+            recipients = memberships
+                .filter((membership) => membership.user?._id)
+                .map((membership) => membership.user._id);
+        }
+
+        if (recipients.length === 0) {
+            console.log('No eligible members found for push notification.');
             return;
         }
 
-        const membership = await PropertyMember.findOne({
-            user: conversation.assignedAgent,
-            organization: conversation.organization,
-            property: conversation.property,
-            role: 'agent',
-            status: 'active',
-            'permissions.manageConversations': true,
-        }).populate({
-            path: 'user',
-            match: { status: 'active' },
-            select: '_id',
+        // Send notifications to all selected recipients.
+        const results = await Promise.allSettled(
+            recipients.map((userId) =>
+                sendPushNotification({
+                    userId,
+                    propertyId: conversation.property,
+                    title: conversation.assignedAgent
+                        ? 'New visitor message'
+                        : 'New visitor waiting',
+                    message: conversation.assignedAgent
+                        ? 'You have received a new visitor message.'
+                        : 'A new visitor is waiting for an agent.',
+                    url: '/agent/dashboard',
+                })
+            )
+        );
+
+        console.log('Visitor push notification results:', {
+            conversationId: conversation._id.toString(),
+            assigned: Boolean(conversation.assignedAgent),
+            recipients: recipients.length,
+            successful: results.filter(
+                (result) => result.status === 'fulfilled'
+            ).length,
+            failed: results.filter(
+                (result) => result.status === 'rejected'
+            ).length,
         });
 
-        // Notify only the assigned, active agent.
-        if (!membership?.user?._id) {
-            return;
-        }
-
-        const result = await sendPushNotification({
-            userId: membership.user._id,
-            propertyId: conversation.property,
-            title: 'New visitor message',
-            message: 'You have received a new visitor message.',
-            url: '/agent/dashboard',
-        });
-
-        console.log('Assigned agent push notification result:', {
-            agentId: membership.user._id.toString(),
-            ...result,
-        });
     } catch (error) {
         console.error(
-            'Assigned agent push notification error:',
+            'Visitor push notification error:',
             error.message
         );
     }
