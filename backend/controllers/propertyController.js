@@ -71,6 +71,7 @@ export const getMyProperties = async (req, res) => {
     }
 };
 
+
 // ==========================================
 // CREATE PROPERTY
 // ==========================================
@@ -109,10 +110,14 @@ export const createProperty = async (req, res) => {
         let parsedUrl;
 
         try {
-            parsedUrl = new URL(websiteUrl);
+            parsedUrl = new URL(websiteUrl.trim());
 
             if (!['http:', 'https:'].includes(parsedUrl.protocol)) {
                 throw new Error('Invalid protocol');
+            }
+
+            if (parsedUrl.username || parsedUrl.password) {
+                throw new Error('Credentials are not allowed in website URLs.');
             }
         } catch {
             return res.status(400).json({
@@ -133,23 +138,32 @@ export const createProperty = async (req, res) => {
             });
         }
 
-        const membership = await PropertyMember.findOne({
-            user: req.user._id,
-            organization: organization._id,
-            role: 'admin',
-            status: 'active',
-        });
+        // Organization owner can create the first property
+        // and additional properties without needing an existing membership.
+        const isOrganizationOwner =
+            String(organization.owner) === String(req.user._id);
 
-        if (!membership) {
+        // Non-owner users must have an active admin membership.
+        const membership = isOrganizationOwner
+            ? null
+            : await PropertyMember.findOne({
+                  user: req.user._id,
+                  organization: organization._id,
+                  role: 'admin',
+                  status: 'active',
+              });
+
+        if (!isOrganizationOwner && !membership) {
             return res.status(403).json({
                 success: false,
-                message: 'Only an organization admin with an active property membership can create properties.',
+                message: 'Only the organization owner or an active property admin can create properties.',
             });
         }
 
         const normalizedWebsiteUrl = parsedUrl.origin;
         const hostname = parsedUrl.host.toLowerCase();
 
+        // Create property
         const property = await Property.create({
             organization: organization._id,
             name: name.trim(),
@@ -158,19 +172,30 @@ export const createProperty = async (req, res) => {
             timezone: timezone || 'UTC',
         });
 
-        await PropertyMember.create({
-            user: req.user._id,
-            organization: organization._id,
-            property: property._id,
-            role: 'admin',
-            permissions: {
-                manageAgents: true,
-                manageSettings: true,
-                manageWidget: true,
-                manageConversations: true,
-                viewReports: true,
-            },
-        });
+        try {
+            // Create admin membership for the property creator.
+            await PropertyMember.create({
+                user: req.user._id,
+                organization: organization._id,
+                property: property._id,
+                role: 'admin',
+                permissions: {
+                    manageAgents: true,
+                    manageSettings: true,
+                    manageWidget: true,
+                    manageConversations: true,
+                    viewReports: true,
+                },
+                status: 'active',
+            });
+        } catch (membershipError) {
+            // Avoid leaving an inaccessible property behind.
+            await Property.deleteOne({
+                _id: property._id,
+            });
+
+            throw membershipError;
+        }
 
         return res.status(201).json({
             success: true,
@@ -183,8 +208,16 @@ export const createProperty = async (req, res) => {
                 timezone: property.timezone,
             },
         });
+
     } catch (error) {
         console.error('Create property error:', error);
+
+        if (error.code === 11000) {
+            return res.status(409).json({
+                success: false,
+                message: 'A membership for this user and property already exists.',
+            });
+        }
 
         return res.status(500).json({
             success: false,
