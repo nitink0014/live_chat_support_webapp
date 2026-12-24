@@ -1,4 +1,3 @@
-
 import mongoose from 'mongoose';
 
 import Message from '../models/Message.js';
@@ -10,14 +9,27 @@ import Organization from '../models/Organization.js';
 
 import { isAllowedWidgetOrigin } from '../utils/widgetOrigin.js';
 
+import {
+    getSocketServer,
+    emitConversationMessage,
+    notifyAgentsAboutVisitorMessage,
+} from '../sockets/socketServer.js';
+
+const MAX_MESSAGE_LENGTH = 5000;
+
 // ==========================================
-// HELPER: VALIDATE PUBLIC WIDGET ACCESS
+// HELPERS
 // ==========================================
 
 const getActiveWidgetContext = async (req) => {
-    const publicKey = req.body?.publicKey || req.query?.publicKey;
+    const publicKey =
+        req.body?.publicKey ||
+        req.query?.publicKey;
 
-    if (!publicKey || typeof publicKey !== 'string') {
+    if (
+        typeof publicKey !== 'string' ||
+        !publicKey.trim()
+    ) {
         return {
             error: 'Widget public key is required.',
             status: 400,
@@ -62,60 +74,166 @@ const getActiveWidgetContext = async (req) => {
         };
     }
 
-    const isAllowed = isAllowedWidgetOrigin(
-        req.get('origin'),
-        property.allowedDomains
-    );
-
-    if (!isAllowed) {
+    if (
+        !isAllowedWidgetOrigin(
+            req.get('origin'),
+            property.allowedDomains
+        )
+    ) {
         return {
             error: 'This website domain is not allowed to use the widget.',
             status: 403,
         };
     }
 
-    return {
-        widget,
-        property,
-        organization,
-    };
+    return { widget, property, organization };
 };
 
-// ==========================================
-// HELPER: CHECK AGENT CONVERSATION ACCESS
-// ==========================================
+const hasConversationPermission = (req) =>
+    req.membership?.permissions?.manageConversations === true;
 
 const canAccessConversation = (req, conversation) => {
-    // Only admins and agents are allowed through this helper.
     const role = req.membership?.role;
 
-    // Admin can access all conversations in their property.
     if (role === 'admin') {
         return true;
     }
 
-    // Other roles cannot access agent conversations.
     if (role !== 'agent') {
         return false;
     }
 
-    // Agents can access only conversations currently assigned to them.
-    if (!conversation.assignedAgent || !req.user?._id) {
-        return false;
-    }
-
     return (
+        Boolean(conversation.assignedAgent) &&
         conversation.assignedAgent.toString() ===
-        req.user._id.toString()
+            req.user?._id?.toString()
     );
 };
 
-// ==========================================
-// HELPER: CHECK CONVERSATION PERMISSION
-// ==========================================
+const validateMessageContent = (content) => {
+    if (typeof content !== 'string') {
+        return {
+            valid: false,
+            message: 'Message content is required.',
+        };
+    }
 
-const hasConversationPermission = (req) => {
-    return req.membership?.permissions?.manageConversations === true;
+    const cleanContent = content.trim();
+
+    if (!cleanContent) {
+        return {
+            valid: false,
+            message: 'Message content cannot be empty.',
+        };
+    }
+
+    if (cleanContent.length > MAX_MESSAGE_LENGTH) {
+        return {
+            valid: false,
+            message: `Message cannot exceed ${MAX_MESSAGE_LENGTH} characters.`,
+        };
+    }
+
+    return {
+        valid: true,
+        content: cleanContent,
+    };
+};
+
+/*
+ * Saves the message first, then updates the conversation preview.
+ *
+ * The conversation is checked again during the update to reduce
+ * the chance of saving a message after a conversation is closed
+ * or reassigned.
+ *
+ * This intentionally does not require MongoDB transactions, so it
+ * can also run on MongoDB deployments without transaction support.
+ */
+const saveMessageAndUpdateConversation = async ({
+    conversation,
+    senderType,
+    sender,
+    content,
+    additionalConversationFilter = {},
+}) => {
+    const message = await Message.create({
+        organization: conversation.organization,
+        property: conversation.property,
+        conversation: conversation._id,
+        senderType,
+        sender: sender || null,
+        content,
+        messageType: 'text',
+        status: 'sent',
+    });
+
+    const updateFilter = {
+        _id: conversation._id,
+        organization: conversation.organization,
+        property: conversation.property,
+        status: 'open',
+        ...additionalConversationFilter,
+        lastMessageAt: {
+            $lte: message.createdAt,
+        },
+    };
+
+    const updateResult = await Conversation.updateOne(
+        updateFilter,
+        {
+            $set: {
+                lastMessage: content,
+                lastMessageSenderType: senderType,
+                lastMessageAt: message.createdAt,
+            },
+        }
+    );
+
+    if (updateResult.matchedCount === 0) {
+        /*
+         * A newer message may already have updated the preview.
+         * Check whether the conversation itself is still valid.
+         */
+        const stillValid = await Conversation.exists({
+            _id: conversation._id,
+            organization: conversation.organization,
+            property: conversation.property,
+            status: 'open',
+            ...additionalConversationFilter,
+        });
+
+        if (!stillValid) {
+            await Message.deleteOne({ _id: message._id });
+
+            throw new Error(
+                'Conversation is no longer available or its assignment changed.'
+            );
+        }
+    }
+
+    return message;
+};
+
+const broadcastMessage = async ({
+    req,
+    conversation,
+    message,
+}) => {
+    const io = req.app.get('io') || getSocketServer();
+
+    if (!io) {
+        console.error(
+            'Socket.IO instance unavailable. Message was saved but could not be broadcast.'
+        );
+        return;
+    }
+
+    emitConversationMessage(
+        io,
+        conversation,
+        message
+    );
 };
 
 // ==========================================
@@ -127,13 +245,15 @@ export const sendVisitorMessage = async (req, res) => {
         const {
             visitorId,
             conversationId,
-            content,
-        } = req.body;
+        } = req.body || {};
+
+        const validation = validateMessageContent(
+            req.body?.content
+        );
 
         if (
-            !visitorId ||
             typeof visitorId !== 'string' ||
-            !conversationId ||
+            !visitorId.trim() ||
             !mongoose.isValidObjectId(conversationId)
         ) {
             return res.status(400).json({
@@ -143,15 +263,10 @@ export const sendVisitorMessage = async (req, res) => {
             });
         }
 
-        if (
-            typeof content !== 'string' ||
-            !content.trim() ||
-            content.trim().length > 10000
-        ) {
+        if (!validation.valid) {
             return res.status(400).json({
                 success: false,
-                message:
-                    'Message must be between 1 and 10000 characters.',
+                message: validation.message,
             });
         }
 
@@ -196,30 +311,38 @@ export const sendVisitorMessage = async (req, res) => {
             });
         }
 
-        const message = await Message.create({
-            organization: widget.organization,
-            property: property._id,
-            conversation: conversation._id,
+        const message = await saveMessageAndUpdateConversation({
+            conversation,
             senderType: 'visitor',
             sender: null,
-            content: content.trim(),
-            messageType: 'text',
-            status: 'sent',
+            content: validation.content,
+            additionalConversationFilter: {
+                widget: widget._id,
+                visitor: visitor._id,
+            },
         });
 
-        conversation.lastMessage = message.content;
-        conversation.lastMessageSenderType = 'visitor';
-        conversation.lastMessageAt = message.createdAt;
+        await broadcastMessage({
+            req,
+            conversation,
+            message,
+        });
 
-        await conversation.save();
+        // Push notification is independent of the HTTP response.
+        void notifyAgentsAboutVisitorMessage({
+            conversation,
+        });
 
         return res.status(201).json({
             success: true,
             message: 'Message sent successfully.',
             data: {
                 _id: message._id,
+                organization: message.organization,
+                property: message.property,
                 conversation: message.conversation,
                 senderType: message.senderType,
+                sender: message.sender,
                 content: message.content,
                 messageType: message.messageType,
                 status: message.status,
@@ -231,7 +354,11 @@ export const sendVisitorMessage = async (req, res) => {
 
         return res.status(500).json({
             success: false,
-            message: 'Unable to send message.',
+            message:
+                error.message ===
+                'Conversation is no longer available or its assignment changed.'
+                    ? error.message
+                    : 'Unable to send message.',
         });
     }
 };
@@ -272,17 +399,6 @@ export const getConversationMessages = async (req, res) => {
             });
         }
 
-        /*
-         * ADMIN:
-         * Can view messages for every conversation in this property.
-         *
-         * AGENT:
-         * Can view messages only if currently assigned.
-         *
-         * UNASSIGNED:
-         * No agent can view messages until someone accepts it.
-         */
-
         if (!canAccessConversation(req, conversation)) {
             return res.status(403).json({
                 success: false,
@@ -295,7 +411,7 @@ export const getConversationMessages = async (req, res) => {
             organization: req.organizationId,
             property: req.propertyId,
             conversation: conversation._id,
-            isDeleted: false,
+            isDeleted: { $ne: true },
         })
             .sort({ createdAt: 1 })
             .lean();
@@ -331,7 +447,10 @@ export const getVisitorConversationMessages = async (req, res) => {
             });
         }
 
-        if (!visitorId || typeof visitorId !== 'string') {
+        if (
+            typeof visitorId !== 'string' ||
+            !visitorId.trim()
+        ) {
             return res.status(400).json({
                 success: false,
                 message: 'Valid visitor ID is required.',
@@ -382,7 +501,7 @@ export const getVisitorConversationMessages = async (req, res) => {
             organization: widget.organization,
             property: property._id,
             conversation: conversation._id,
-            isDeleted: false,
+            isDeleted: { $ne: true },
         })
             .select(
                 '_id conversation senderType sender content messageType status createdAt'
@@ -423,7 +542,10 @@ export const sendAgentMessage = async (req, res) => {
         }
 
         const { conversationId } = req.params;
-        const { content } = req.body;
+
+        const validation = validateMessageContent(
+            req.body?.content
+        );
 
         if (!mongoose.isValidObjectId(conversationId)) {
             return res.status(400).json({
@@ -432,15 +554,10 @@ export const sendAgentMessage = async (req, res) => {
             });
         }
 
-        if (
-            typeof content !== 'string' ||
-            !content.trim() ||
-            content.trim().length > 10000
-        ) {
+        if (!validation.valid) {
             return res.status(400).json({
                 success: false,
-                message:
-                    'Message must be between 1 and 10000 characters.',
+                message: validation.message,
             });
         }
 
@@ -458,12 +575,6 @@ export const sendAgentMessage = async (req, res) => {
             });
         }
 
-        /*
-         * Admin can reply to any conversation.
-         * Agent can reply only to their currently assigned conversation.
-         * An agent must accept an unassigned conversation first.
-         */
-
         if (!canAccessConversation(req, conversation)) {
             return res.status(403).json({
                 success: false,
@@ -472,22 +583,26 @@ export const sendAgentMessage = async (req, res) => {
             });
         }
 
-        const message = await Message.create({
-            organization: req.organizationId,
-            property: req.propertyId,
-            conversation: conversation._id,
+        const additionalConversationFilter = {};
+
+        if (req.membership.role === 'agent') {
+            additionalConversationFilter.assignedAgent =
+                req.user._id;
+        }
+
+        const message = await saveMessageAndUpdateConversation({
+            conversation,
             senderType: 'agent',
             sender: req.user._id,
-            content: content.trim(),
-            messageType: 'text',
-            status: 'sent',
+            content: validation.content,
+            additionalConversationFilter,
         });
 
-        conversation.lastMessage = message.content;
-        conversation.lastMessageSenderType = 'agent';
-        conversation.lastMessageAt = message.createdAt;
-
-        await conversation.save();
+        await broadcastMessage({
+            req,
+            conversation,
+            message,
+        });
 
         return res.status(201).json({
             success: true,
@@ -499,7 +614,11 @@ export const sendAgentMessage = async (req, res) => {
 
         return res.status(500).json({
             success: false,
-            message: 'Unable to send agent reply.',
+            message:
+                error.message ===
+                'Conversation is no longer available or its assignment changed.'
+                    ? error.message
+                    : 'Unable to send agent reply.',
         });
     }
 };

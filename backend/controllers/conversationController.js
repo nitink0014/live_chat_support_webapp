@@ -1,4 +1,3 @@
-
 import mongoose from 'mongoose';
 
 import Conversation from '../models/Conversation.js';
@@ -7,15 +6,24 @@ import Widget from '../models/Widget.js';
 import Property from '../models/Property.js';
 import Organization from '../models/Organization.js';
 import PropertyMember from '../models/PropertyMember.js';
-
-import { isAllowedWidgetOrigin } from '../utils/widgetOrigin.js';
-import { revokeAgentConversationAccess } from '../sockets/socketServer.js';// ==========================================
-// HELPER: BROADCAST ASSIGNMENT UPDATE
-// ==========================================
 import Message from '../models/Message.js';
 import ConversationRead from '../models/ConversationRead.js';
+
+import { isAllowedWidgetOrigin } from '../utils/widgetOrigin.js';
+import {
+    revokeAgentConversationAccess,
+    getSocketServer,
+} from '../sockets/socketServer.js';
+
+// ==========================================
+// HELPERS
+// ==========================================
+
+const hasConversationPermission = (req) =>
+    req.membership?.permissions?.manageConversations === true;
+
 const broadcastAssignmentUpdate = (req, conversation, action) => {
-    const io = req.app.get('io');
+    const io = req.app.get('io') || getSocketServer();
 
     if (!io) {
         console.error('Socket.IO instance not available.');
@@ -32,14 +40,13 @@ const broadcastAssignmentUpdate = (req, conversation, action) => {
     });
 };
 
-// ==========================================
-// HELPER: GET ACTIVE WIDGET CONTEXT
-// ==========================================
-
 const getActiveWidgetContext = async (req) => {
-    const { publicKey } = req.body;
+    const publicKey = req.body?.publicKey;
 
-    if (!publicKey || typeof publicKey !== 'string') {
+    if (
+        typeof publicKey !== 'string' ||
+        !publicKey.trim()
+    ) {
         return {
             error: 'Widget public key is required.',
             status: 400,
@@ -84,31 +91,19 @@ const getActiveWidgetContext = async (req) => {
         };
     }
 
-    const isAllowed = isAllowedWidgetOrigin(
-        req.get('origin'),
-        property.allowedDomains
-    );
-
-    if (!isAllowed) {
+    if (
+        !isAllowedWidgetOrigin(
+            req.get('origin'),
+            property.allowedDomains
+        )
+    ) {
         return {
             error: 'This website domain is not allowed to use the widget.',
             status: 403,
         };
     }
 
-    return {
-        widget,
-        property,
-        organization,
-    };
-};
-
-// ==========================================
-// HELPER: CHECK CONVERSATION PERMISSION
-// ==========================================
-
-const hasConversationPermission = (req) => {
-    return req.membership?.permissions?.manageConversations === true;
+    return { widget, property, organization };
 };
 
 // ==========================================
@@ -117,10 +112,9 @@ const hasConversationPermission = (req) => {
 
 export const createOrGetConversation = async (req, res) => {
     try {
-        const { visitorId } = req.body;
+        const { visitorId } = req.body || {};
 
         if (
-            !visitorId ||
             typeof visitorId !== 'string' ||
             !visitorId.trim()
         ) {
@@ -192,8 +186,6 @@ export const createOrGetConversation = async (req, res) => {
     } catch (error) {
         if (error.code === 11000) {
             try {
-                const { visitorId } = req.body;
-
                 const context = await getActiveWidgetContext(req);
 
                 if (context.error) {
@@ -209,7 +201,7 @@ export const createOrGetConversation = async (req, res) => {
                     organization: widget.organization,
                     property: property._id,
                     widget: widget._id,
-                    visitorId: visitorId?.trim(),
+                    visitorId: req.body.visitorId.trim(),
                 });
 
                 if (visitor) {
@@ -219,7 +211,7 @@ export const createOrGetConversation = async (req, res) => {
                         widget: widget._id,
                         visitor: visitor._id,
                         status: 'open',
-                    });
+                    }).sort({ lastMessageAt: -1 });
 
                     if (conversation) {
                         return res.status(200).json({
@@ -230,10 +222,10 @@ export const createOrGetConversation = async (req, res) => {
                         });
                     }
                 }
-            } catch (duplicateError) {
+            } catch (recoveryError) {
                 console.error(
                     'Duplicate conversation recovery error:',
-                    duplicateError
+                    recoveryError
                 );
             }
         }
@@ -248,7 +240,7 @@ export const createOrGetConversation = async (req, res) => {
 };
 
 // ==========================================
-// 2. AGENT / ADMIN: GET PROPERTY CONVERSATIONS
+// 2. GET PROPERTY CONVERSATIONS
 // ==========================================
 
 export const getPropertyConversations = async (req, res) => {
@@ -260,7 +252,10 @@ export const getPropertyConversations = async (req, res) => {
             });
         }
 
-        const page = Math.max(1, parseInt(req.query.page, 10) || 1);
+        const page = Math.max(
+            1,
+            parseInt(req.query.page, 10) || 1
+        );
 
         const limit = Math.min(
             100,
@@ -312,6 +307,17 @@ export const getPropertyConversations = async (req, res) => {
             Conversation.countDocuments(filter),
         ]);
 
+        if (conversations.length === 0) {
+            return res.status(200).json({
+                success: true,
+                count: 0,
+                total,
+                page,
+                totalPages: Math.ceil(total / limit),
+                conversations: [],
+            });
+        }
+
         const conversationIds = conversations.map(
             (conversation) => conversation._id
         );
@@ -328,40 +334,44 @@ export const getPropertyConversations = async (req, res) => {
             ])
         );
 
-        const unreadCounts = await Message.aggregate([
-            {
-                $match: {
-                    conversation: { $in: conversationIds },
+        /*
+         * Count unread visitor messages without loading every message
+         * into memory. This also includes legacy messages where
+         * isDeleted does not exist.
+         */
+        const unreadResults = await Promise.all(
+            conversations.map(async (conversation) => {
+                const conversationId = conversation._id;
+                const lastReadAt = readStateMap.get(
+                    conversationId.toString()
+                );
+
+                const messageFilter = {
+                    organization: req.organizationId,
+                    property: req.propertyId,
+                    conversation: conversationId,
                     senderType: 'visitor',
-                    isDeleted: false,
-                },
-            },
-            {
-                $group: {
-                    _id: '$conversation',
-                    messages: {
-                        $push: {
-                            createdAt: '$createdAt',
-                        },
-                    },
-                },
-            },
-        ]);
+                    isDeleted: { $ne: true },
+                };
 
-        const unreadMap = new Map();
+                if (lastReadAt) {
+                    messageFilter.createdAt = {
+                        $gt: lastReadAt,
+                    };
+                }
 
-        for (const item of unreadCounts) {
-            const lastReadAt = readStateMap.get(item._id.toString());
+                const count = await Message.countDocuments(
+                    messageFilter
+                );
 
-            const count = item.messages.filter((message) => {
-                if (!lastReadAt) return true;
+                return [
+                    conversationId.toString(),
+                    count,
+                ];
+            })
+        );
 
-                return new Date(message.createdAt) >
-                    new Date(lastReadAt);
-            }).length;
-
-            unreadMap.set(item._id.toString(), count);
-        }
+        const unreadMap = new Map(unreadResults);
 
         const conversationsWithUnreadCount = conversations.map(
             (conversation) => ({
@@ -389,15 +399,14 @@ export const getPropertyConversations = async (req, res) => {
     }
 };
 
-
 // ==========================================
-// 3. AGENT / ADMIN: ASSIGN CONVERSATION
+// 3. ASSIGN CONVERSATION
 // ==========================================
 
 export const assignConversation = async (req, res) => {
     try {
         const { conversationId } = req.params;
-        const { agentId } = req.body;
+        const { agentId } = req.body || {};
 
         if (!mongoose.isValidObjectId(conversationId)) {
             return res.status(400).json({
@@ -406,9 +415,6 @@ export const assignConversation = async (req, res) => {
             });
         }
 
-        const isAdmin = req.membership?.role === 'admin';
-        const isAgent = req.membership?.role === 'agent';
-
         if (!hasConversationPermission(req)) {
             return res.status(403).json({
                 success: false,
@@ -416,9 +422,11 @@ export const assignConversation = async (req, res) => {
             });
         }
 
+        const isAdmin = req.membership.role === 'admin';
+        const isAgent = req.membership.role === 'agent';
+
         let targetAgentId;
 
-        // Agents can only claim conversations for themselves.
         if (isAgent) {
             if (
                 agentId &&
@@ -433,7 +441,6 @@ export const assignConversation = async (req, res) => {
 
             targetAgentId = req.user._id;
         } else if (isAdmin) {
-            // Admins can assign or reassign to another active agent.
             if (!mongoose.isValidObjectId(agentId)) {
                 return res.status(400).json({
                     success: false,
@@ -449,19 +456,20 @@ export const assignConversation = async (req, res) => {
             });
         }
 
-        // Confirm target agent is an active member of this property.
         const targetMembership = await PropertyMember.findOne({
             user: targetAgentId,
             organization: req.organizationId,
             property: req.propertyId,
             role: 'agent',
             status: 'active',
+            'permissions.manageConversations': true,
         });
 
         if (!targetMembership) {
             return res.status(404).json({
                 success: false,
-                message: 'Active agent not found in this property.',
+                message:
+                    'Active agent with conversation permission not found in this property.',
             });
         }
 
@@ -470,7 +478,7 @@ export const assignConversation = async (req, res) => {
         const targetUser = await User.findOne({
             _id: targetAgentId,
             status: 'active',
-        });
+        }).select('_id');
 
         if (!targetUser) {
             return res.status(404).json({
@@ -479,7 +487,6 @@ export const assignConversation = async (req, res) => {
             });
         }
 
-        // Read current assignment before updating.
         const currentConversation = await Conversation.findOne({
             _id: conversationId,
             organization: req.organizationId,
@@ -498,7 +505,6 @@ export const assignConversation = async (req, res) => {
             ? currentConversation.assignedAgent.toString()
             : null;
 
-        // Atomic assignment prevents two agents from claiming the same chat.
         const filter = {
             _id: conversationId,
             organization: req.organizationId,
@@ -507,7 +513,6 @@ export const assignConversation = async (req, res) => {
             assignedAgent: currentConversation.assignedAgent || null,
         };
 
-        // Agents can only claim an unassigned conversation.
         if (isAgent) {
             filter.assignedAgent = null;
         }
@@ -538,7 +543,6 @@ export const assignConversation = async (req, res) => {
 
         const newAgentId = targetAgentId.toString();
 
-        // Remove the previous agent's active sockets from the conversation room.
         if (
             previousAgentId &&
             previousAgentId !== newAgentId
@@ -571,7 +575,7 @@ export const assignConversation = async (req, res) => {
 };
 
 // ==========================================
-// 4. AGENT / ADMIN: UNASSIGN CONVERSATION
+// 4. UNASSIGN CONVERSATION
 // ==========================================
 
 export const unassignConversation = async (req, res) => {
@@ -585,9 +589,6 @@ export const unassignConversation = async (req, res) => {
             });
         }
 
-        const isAdmin = req.membership?.role === 'admin';
-        const isAgent = req.membership?.role === 'agent';
-
         if (!hasConversationPermission(req)) {
             return res.status(403).json({
                 success: false,
@@ -596,6 +597,9 @@ export const unassignConversation = async (req, res) => {
             });
         }
 
+        const isAdmin = req.membership.role === 'admin';
+        const isAgent = req.membership.role === 'agent';
+
         const currentConversation = await Conversation.findOne({
             _id: conversationId,
             organization: req.organizationId,
@@ -603,7 +607,10 @@ export const unassignConversation = async (req, res) => {
             status: 'open',
         }).select('assignedAgent');
 
-        if (!currentConversation || !currentConversation.assignedAgent) {
+        if (
+            !currentConversation ||
+            !currentConversation.assignedAgent
+        ) {
             return res.status(404).json({
                 success: false,
                 message: 'Assigned conversation not found.',
@@ -621,7 +628,6 @@ export const unassignConversation = async (req, res) => {
             assignedAgent: currentConversation.assignedAgent,
         };
 
-        // Agents can unassign only their own conversations.
         if (isAgent) {
             filter.assignedAgent = req.user._id;
         } else if (!isAdmin) {
@@ -654,8 +660,7 @@ export const unassignConversation = async (req, res) => {
             });
         }
 
-        // Immediately remove the previous agent's active sockets.
-        await revokeAgentConversationRoom(
+        await revokeAgentConversationAccess(
             conversationId,
             previousAgentId
         );
@@ -680,6 +685,10 @@ export const unassignConversation = async (req, res) => {
         });
     }
 };
+
+// ==========================================
+// 5. MARK CONVERSATION AS READ
+// ==========================================
 
 export const markConversationAsRead = async (req, res) => {
     try {
@@ -741,6 +750,7 @@ export const markConversationAsRead = async (req, res) => {
                 upsert: true,
                 new: true,
                 runValidators: true,
+                setDefaultsOnInsert: true,
             }
         );
 

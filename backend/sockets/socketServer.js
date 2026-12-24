@@ -1,4 +1,3 @@
-
 import { Server } from 'socket.io';
 import jwt from 'jsonwebtoken';
 
@@ -14,11 +13,15 @@ import Message from '../models/Message.js';
 import { sendPushNotification } from '../services/pushNotificationService.js';
 import { isAllowedWidgetOrigin } from '../utils/widgetOrigin.js';
 
+let ioInstance = null;
+
+const MAX_MESSAGE_LENGTH = 5000;
+
 // ==========================================
-// SOCKET SERVER INSTANCE
+// SOCKET SERVER ACCESS
 // ==========================================
 
-let ioInstance = null;
+export const getSocketServer = () => ioInstance;
 
 // ==========================================
 // TRUSTED DASHBOARD ORIGINS
@@ -70,7 +73,11 @@ const getCookie = (cookieHeader, cookieName) => {
         const [name, ...valueParts] = cookie.trim().split('=');
 
         if (name === cookieName) {
-            return decodeURIComponent(valueParts.join('='));
+            try {
+                return decodeURIComponent(valueParts.join('='));
+            } catch {
+                return null;
+            }
         }
     }
 
@@ -101,7 +108,7 @@ const getVisitorRoom = (
     `visitor:${organizationId}:${propertyId}:${visitorMongoId}`;
 
 // ==========================================
-// ASSIGNMENT ACCESS HELPER
+// AGENT CONVERSATION ACCESS
 // ==========================================
 
 const canAgentAccessConversation = (socket, conversation) => {
@@ -113,12 +120,10 @@ const canAgentAccessConversation = (socket, conversation) => {
         return false;
     }
 
-    // Admin can access all conversations in their property.
     if (socket.data.membershipRole === 'admin') {
         return true;
     }
 
-    // Regular agent can access only their assigned conversation.
     return (
         conversation.assignedAgent?.toString() ===
         socket.data.userId
@@ -126,7 +131,7 @@ const canAgentAccessConversation = (socket, conversation) => {
 };
 
 // ==========================================
-// CHECK WHETHER SOCKET PROPERTY IS ACTIVE
+// PROPERTY / MEMBERSHIP VALIDATION
 // ==========================================
 
 const isSocketPropertyActive = async (socket) => {
@@ -158,16 +163,36 @@ const isSocketPropertyActive = async (socket) => {
             isEnabled: true,
         }).select('_id');
 
-        if (!widget) {
-            return false;
-        }
+        return Boolean(widget);
     }
 
-    return true;
+    if (socket.data.role === 'agent') {
+        const membership = await PropertyMember.findOne({
+            _id: socket.data.membershipId,
+            user: socket.data.userId,
+            organization: socket.data.organizationId,
+            property: socket.data.propertyId,
+            status: 'active',
+            'permissions.manageConversations': true,
+        }).select('_id');
+
+        if (!membership) {
+            return false;
+        }
+
+        const user = await User.findOne({
+            _id: socket.data.userId,
+            status: 'active',
+        }).select('_id');
+
+        return Boolean(user);
+    }
+
+    return false;
 };
 
 // ==========================================
-// REVOKE PREVIOUS AGENT CONVERSATION ACCESS
+// REVOKE PREVIOUS AGENT ACCESS
 // ==========================================
 
 export const revokeAgentConversationAccess = async (
@@ -187,8 +212,6 @@ export const revokeAgentConversationAccess = async (
             conversationId.toString()
         );
 
-        // Remove all sockets belonging to the previous agent
-        // from this conversation room.
         await ioInstance
             .in(agentRoom)
             .socketsLeave(conversationRoom);
@@ -213,13 +236,12 @@ export const disconnectAgentSockets = (userId) => {
         console.warn(
             'Socket server is not initialized or user ID is missing.'
         );
-
         return;
     }
 
-    const agentRoom = getAgentRoom(userId.toString());
-
-    ioInstance.in(agentRoom).disconnectSockets(true);
+    ioInstance
+        .in(getAgentRoom(userId.toString()))
+        .disconnectSockets(true);
 
     console.log(
         `All Socket.IO connections disconnected for agent: ${userId}`
@@ -238,7 +260,6 @@ export const disconnectPropertySockets = async (
         console.warn(
             'Socket server is not initialized or property details are missing.'
         );
-
         return;
     }
 
@@ -282,10 +303,8 @@ const authenticateAgent = async (socket) => {
         );
     }
 
-    const cookieHeader = socket.handshake.headers.cookie;
-
     const token = getCookie(
-        cookieHeader,
+        socket.handshake.headers.cookie,
         'chat_support_token'
     );
 
@@ -302,6 +321,10 @@ const authenticateAgent = async (socket) => {
         process.env.JWT_SECRET
     );
 
+    if (!decoded?.id) {
+        throw new Error('Invalid authentication token.');
+    }
+
     const user = await User.findById(decoded.id);
 
     if (!user || user.status !== 'active') {
@@ -310,7 +333,10 @@ const authenticateAgent = async (socket) => {
 
     const { propertyId } = socket.handshake.auth || {};
 
-    if (!propertyId || !/^[a-f\d]{24}$/i.test(propertyId)) {
+    if (
+        typeof propertyId !== 'string' ||
+        !/^[a-f\d]{24}$/i.test(propertyId)
+    ) {
         throw new Error('A valid property ID is required.');
     }
 
@@ -340,10 +366,13 @@ const authenticateAgent = async (socket) => {
         organization: organization._id,
         property: property._id,
         status: 'active',
+        'permissions.manageConversations': true,
     });
 
     if (!membership) {
-        throw new Error('You do not have access to this property.');
+        throw new Error(
+            'You do not have permission to access conversations in this property.'
+        );
     }
 
     socket.data.role = 'agent';
@@ -352,7 +381,9 @@ const authenticateAgent = async (socket) => {
     socket.data.organizationId = organization._id.toString();
     socket.data.membershipId = membership._id.toString();
     socket.data.membershipRole = membership.role;
-    socket.data.permissions = membership.permissions;
+    socket.data.permissions = membership.permissions.toObject
+        ? membership.permissions.toObject()
+        : membership.permissions;
 
     return true;
 };
@@ -368,14 +399,36 @@ const authenticateVisitor = async (socket) => {
         currentPage,
     } = socket.handshake.auth || {};
 
-    if (!publicKey || !visitorId || !currentPage) {
+    if (
+        typeof publicKey !== 'string' ||
+        !publicKey.trim() ||
+        typeof visitorId !== 'string' ||
+        !visitorId.trim() ||
+        typeof currentPage !== 'string' ||
+        !currentPage.trim()
+    ) {
         throw new Error(
             'Visitor publicKey, visitorId and currentPage are required.'
         );
     }
 
+    let parsedPage;
+
+    try {
+        parsedPage = new URL(currentPage);
+    } catch {
+        throw new Error('A valid visitor page URL is required.');
+    }
+
+    if (!['http:', 'https:'].includes(parsedPage.protocol)) {
+        throw new Error('Only HTTP and HTTPS visitor pages are allowed.');
+    }
+
+    const cleanPublicKey = publicKey.trim();
+    const cleanVisitorId = visitorId.trim();
+
     const widget = await Widget.findOne({
-        publicKey,
+        publicKey: cleanPublicKey,
         isEnabled: true,
     });
 
@@ -407,12 +460,12 @@ const authenticateVisitor = async (socket) => {
 
     const origin = socket.handshake.headers.origin;
 
-    const isAllowed = isAllowedWidgetOrigin(
-        origin,
-        property.allowedDomains
-    );
-
-    if (!isAllowed) {
+    if (
+        !isAllowedWidgetOrigin(
+            origin,
+            property.allowedDomains
+        )
+    ) {
         throw new Error('This website domain is not allowed.');
     }
 
@@ -420,7 +473,7 @@ const authenticateVisitor = async (socket) => {
         organization: organization._id,
         property: property._id,
         widget: widget._id,
-        visitorId,
+        visitorId: cleanVisitorId,
     });
 
     if (!visitor) {
@@ -430,18 +483,18 @@ const authenticateVisitor = async (socket) => {
     }
 
     socket.data.role = 'visitor';
-    socket.data.visitorId = visitorId;
+    socket.data.visitorId = cleanVisitorId;
     socket.data.visitorMongoId = visitor._id.toString();
     socket.data.widgetId = widget._id.toString();
     socket.data.propertyId = property._id.toString();
     socket.data.organizationId = organization._id.toString();
-    socket.data.currentPage = currentPage;
+    socket.data.currentPage = parsedPage.href;
 
     return true;
 };
 
 // ==========================================
-// VALIDATE CONVERSATION OWNERSHIP
+// VISITOR CONVERSATION OWNERSHIP
 // ==========================================
 
 const validateVisitorConversation = (socket, conversation) => {
@@ -459,15 +512,16 @@ const validateVisitorConversation = (socket, conversation) => {
 // ==========================================
 
 const joinConversation = async (socket, conversationId) => {
-    if (!conversationId || !/^[a-f\d]{24}$/i.test(conversationId)) {
+    if (
+        typeof conversationId !== 'string' ||
+        !/^[a-f\d]{24}$/i.test(conversationId)
+    ) {
         throw new Error('A valid conversation ID is required.');
     }
 
-    const propertyActive = await isSocketPropertyActive(socket);
-
-    if (!propertyActive) {
+    if (!(await isSocketPropertyActive(socket))) {
         throw new Error(
-            'This website or widget is inactive or deleted.'
+            'This website, property, or account is inactive.'
         );
     }
 
@@ -504,18 +558,130 @@ const joinConversation = async (socket, conversationId) => {
 };
 
 // ==========================================
+// BROADCAST MESSAGE TO AUTHORIZED RECIPIENTS
+// ==========================================
+
+export const emitConversationMessage = (
+    io,
+    conversation,
+    message
+) => {
+    if (!io || !conversation || !message) {
+        return;
+    }
+
+    const messageData = message.toObject
+        ? message.toObject()
+        : message;
+
+    const organizationId =
+        conversation.organization.toString();
+
+    const propertyId =
+        conversation.property.toString();
+
+    const visitorId =
+        conversation.visitor.toString();
+
+    const propertyRoom = getPropertyRoom(
+        organizationId,
+        propertyId
+    );
+
+    const adminRoom = getAdminRoom(
+        organizationId,
+        propertyId
+    );
+
+    const visitorRoom = getVisitorRoom(
+        organizationId,
+        propertyId,
+        visitorId
+    );
+
+    const assignedAgentId = conversation.assignedAgent
+        ? conversation.assignedAgent._id
+            ? conversation.assignedAgent._id.toString()
+            : conversation.assignedAgent.toString()
+        : null;
+
+    const assignedAgentRoom = assignedAgentId
+        ? getAgentRoom(assignedAgentId)
+        : null;
+
+    // Actual message content goes only to authorized recipients.
+    io.to(visitorRoom).emit('message:new', messageData);
+
+    if (assignedAgentRoom) {
+        io.to(assignedAgentRoom).emit(
+            'message:new',
+            messageData
+        );
+    }
+
+    // Admins can access all conversations in their property.
+    io.to(adminRoom).emit('message:new', messageData);
+
+    const conversationId = conversation._id.toString();
+
+    const metadataUpdate = {
+        conversationId,
+        lastMessageSenderType:
+            messageData.senderType,
+        lastMessageAt: messageData.createdAt,
+        assignedAgent: assignedAgentId,
+    };
+
+    /*
+     * All property members can receive activity metadata.
+     * Exclude the assigned agent and admins from this broadcast,
+     * because they receive the richer update separately.
+     */
+    let propertyBroadcast = io.to(propertyRoom);
+
+    if (assignedAgentRoom) {
+        propertyBroadcast = propertyBroadcast.except(
+            assignedAgentRoom
+        );
+    }
+
+    propertyBroadcast = propertyBroadcast.except(adminRoom);
+
+    propertyBroadcast.emit(
+        'conversation:updated',
+        metadataUpdate
+    );
+
+    const authorizedUpdate = {
+        ...metadataUpdate,
+        lastMessage: messageData.content,
+    };
+
+    if (assignedAgentRoom) {
+        io.to(assignedAgentRoom).emit(
+            'conversation:updated',
+            authorizedUpdate
+        );
+    }
+
+    io.to(adminRoom).emit(
+        'conversation:updated',
+        authorizedUpdate
+    );
+};
+
+// ==========================================
 // PUSH NOTIFICATION HELPER
 // ==========================================
 
-
-const notifyAgentsAboutVisitorMessage = async ({ conversation }) => {
+export const notifyAgentsAboutVisitorMessage = async ({
+    conversation,
+}) => {
     try {
-        let recipients = [];
+        let memberships = [];
 
-        // CASE 1: Assigned conversation
-        // Notify only the assigned agent.
         if (conversation.assignedAgent) {
-            const membership = await PropertyMember.findOne({
+            memberships = await PropertyMember.find({
                 user: conversation.assignedAgent,
                 organization: conversation.organization,
                 property: conversation.property,
@@ -527,37 +693,35 @@ const notifyAgentsAboutVisitorMessage = async ({ conversation }) => {
                 match: { status: 'active' },
                 select: '_id',
             });
-
-            if (membership?.user?._id) {
-                recipients.push(membership.user._id);
-            }
-        }
-
-        // CASE 2: Unassigned conversation
-        // Notify all active agents and admins of this property.
-        else {
-            const memberships = await PropertyMember.find({
+        } else {
+            memberships = await PropertyMember.find({
                 organization: conversation.organization,
                 property: conversation.property,
                 role: { $in: ['admin', 'agent'] },
                 status: 'active',
+                'permissions.manageConversations': true,
             }).populate({
                 path: 'user',
                 match: { status: 'active' },
                 select: '_id',
             });
-
-            recipients = memberships
-                .filter((membership) => membership.user?._id)
-                .map((membership) => membership.user._id);
         }
 
+        const recipients = [
+            ...new Set(
+                memberships
+                    .filter((membership) => membership.user?._id)
+                    .map((membership) => membership.user._id.toString())
+            ),
+        ];
+
         if (recipients.length === 0) {
-            console.log('No eligible members found for push notification.');
+            console.log(
+                'No eligible members found for push notification.'
+            );
             return;
         }
 
-        // Send notifications to all selected recipients.
         const results = await Promise.allSettled(
             recipients.map((userId) =>
                 sendPushNotification({
@@ -585,7 +749,6 @@ const notifyAgentsAboutVisitorMessage = async ({ conversation }) => {
                 (result) => result.status === 'rejected'
             ).length,
         });
-
     } catch (error) {
         console.error(
             'Visitor push notification error:',
@@ -595,7 +758,74 @@ const notifyAgentsAboutVisitorMessage = async ({ conversation }) => {
 };
 
 // ==========================================
-// SEND AND SAVE MESSAGE
+// SOCKET MESSAGE PERSISTENCE
+// ==========================================
+
+const persistSocketMessage = async ({
+    conversation,
+    senderType,
+    sender,
+    content,
+    additionalFilter,
+}) => {
+    const message = await Message.create({
+        organization: conversation.organization,
+        property: conversation.property,
+        conversation: conversation._id,
+        senderType,
+        sender: sender || null,
+        content,
+        messageType: 'text',
+        status: 'sent',
+    });
+
+    const updateFilter = {
+        _id: conversation._id,
+        organization: conversation.organization,
+        property: conversation.property,
+        status: 'open',
+        ...additionalFilter,
+        lastMessageAt: {
+            $lte: message.createdAt,
+        },
+    };
+
+    const updateResult = await Conversation.updateOne(
+        updateFilter,
+        {
+            $set: {
+                lastMessage: content,
+                lastMessageSenderType: senderType,
+                lastMessageAt: message.createdAt,
+            },
+        }
+    );
+
+    if (updateResult.matchedCount === 0) {
+        const stillValid = await Conversation.exists({
+            _id: conversation._id,
+            organization: conversation.organization,
+            property: conversation.property,
+            status: 'open',
+            ...additionalFilter,
+        });
+
+        if (!stillValid) {
+            await Message.deleteOne({
+                _id: message._id,
+            });
+
+            throw new Error(
+                'Conversation is no longer available or its assignment changed.'
+            );
+        }
+    }
+
+    return message;
+};
+
+// ==========================================
+// SEND MESSAGE HANDLER
 // ==========================================
 
 const handleSendMessage = async (
@@ -605,7 +835,9 @@ const handleSendMessage = async (
     callback
 ) => {
     try {
-        if (typeof callback !== 'function') return;
+        if (typeof callback !== 'function') {
+            return;
+        }
 
         const {
             conversationId,
@@ -613,7 +845,7 @@ const handleSendMessage = async (
         } = data || {};
 
         if (
-            !conversationId ||
+            typeof conversationId !== 'string' ||
             !/^[a-f\d]{24}$/i.test(conversationId)
         ) {
             throw new Error(
@@ -630,17 +862,17 @@ const handleSendMessage = async (
 
         const cleanContent = content.trim();
 
-        if (cleanContent.length > 5000) {
+        if (cleanContent.length > MAX_MESSAGE_LENGTH) {
             throw new Error(
-                'Message cannot exceed 5000 characters.'
+                `Message cannot exceed ${MAX_MESSAGE_LENGTH} characters.`
             );
         }
 
-        const propertyActive = await isSocketPropertyActive(socket);
+        if (!(await isSocketPropertyActive(socket))) {
+            socket.disconnect(true);
 
-        if (!propertyActive) {
             throw new Error(
-                'This website or widget is inactive or deleted.'
+                'Your account or property access is no longer active.'
             );
         }
 
@@ -651,17 +883,26 @@ const handleSendMessage = async (
             status: 'open',
         };
 
+        const additionalFilter = {};
+
         if (socket.data.role === 'visitor') {
             conversationFilter.visitor =
                 socket.data.visitorMongoId;
 
             conversationFilter.widget =
                 socket.data.widgetId;
+
+            additionalFilter.visitor =
+                socket.data.visitorMongoId;
+
+            additionalFilter.widget =
+                socket.data.widgetId;
         } else if (socket.data.role === 'agent') {
             if (!socket.data.permissions?.manageConversations) {
                 throw new Error(
                     'You do not have permission to send messages.'
                 );
+
             }
         } else {
             throw new Error('Unauthorized message sender.');
@@ -677,14 +918,17 @@ const handleSendMessage = async (
             );
         }
 
-        // Re-check assignment on EVERY agent message.
-        if (
-            socket.data.role === 'agent' &&
-            !canAgentAccessConversation(socket, conversation)
-        ) {
-            throw new Error(
-                'You cannot reply to this conversation. It is not assigned to you.'
-            );
+        if (socket.data.role === 'agent') {
+            if (!canAgentAccessConversation(socket, conversation)) {
+                throw new Error(
+                    'You cannot reply to this conversation. It is not assigned to you.'
+                );
+            }
+
+            if (socket.data.membershipRole === 'agent') {
+                additionalFilter.assignedAgent =
+                    socket.data.userId;
+            }
         }
 
         const senderType = socket.data.role;
@@ -694,179 +938,101 @@ const handleSendMessage = async (
                 ? socket.data.userId
                 : null;
 
-        const message = await Message.create({
-            organization: socket.data.organizationId,
-            property: socket.data.propertyId,
-            conversation: conversation._id,
+        const message = await persistSocketMessage({
+            conversation,
             senderType,
             sender,
             content: cleanContent,
-            messageType: 'text',
-            status: 'sent',
+            additionalFilter,
         });
 
-        conversation.lastMessage = cleanContent;
-        conversation.lastMessageSenderType = senderType;
-        conversation.lastMessageAt = message.createdAt;
+        const latestConversation = await Conversation.findById(
+            conversation._id
+        ).lean();
 
-        await conversation.save();
-
-        const messageData = message.toObject();
-
-        const propertyRoom = getPropertyRoom(
-            socket.data.organizationId,
-            socket.data.propertyId
-        );
-
-        const adminRoom = getAdminRoom(
-            socket.data.organizationId,
-            socket.data.propertyId
-        );
-
-        const visitorRoom = getVisitorRoom(
-            socket.data.organizationId,
-            socket.data.propertyId,
-            conversation.visitor.toString()
-        );
-
-        const assignedAgentId = conversation.assignedAgent
-            ? conversation.assignedAgent.toString()
-            : null;
-
-        const assignedAgentRoom = assignedAgentId
-            ? getAgentRoom(assignedAgentId)
-            : null;
-
-        const updateData = {
-            conversationId: conversation._id.toString(),
-            lastMessage: cleanContent,
-            lastMessageSenderType: senderType,
-            lastMessageAt: conversation.lastMessageAt,
-        };
-
-        // ==================================
-        // PRIVATE MESSAGE DELIVERY
-        // ==================================
-
-        // Visitor always receives their own conversation messages.
-        io.to(visitorRoom).emit('message:new', messageData);
-
-        // Only the currently assigned agent receives the message.
-        if (assignedAgentRoom) {
-            io.to(assignedAgentRoom).emit(
-                'message:new',
-                messageData
-            );
+        if (!latestConversation) {
+            throw new Error('Conversation no longer exists.');
         }
 
-        // Admins retain access to every conversation.
-        io.to(adminRoom).emit(
-            'message:new',
-            messageData
+        emitConversationMessage(
+            io,
+            latestConversation,
+            message
         );
-
-        // ==================================
-        // CONVERSATION LIST UPDATES
-        // ==================================
-
-        // Agents may receive list metadata for unassigned chats
-        // so they can see and accept them.
-        // This event does not contain the message object.
-        const safeUpdateData = {
-            conversationId: conversation._id.toString(),
-            lastMessage: cleanContent,
-            lastMessageSenderType: senderType,
-            lastMessageAt: conversation.lastMessageAt,
-            assignedAgent: assignedAgentId,
-        };
-
-        io.to(propertyRoom).emit(
-            'conversation:updated',
-            safeUpdateData
-        );
-
-        // ==================================
-        // VISITOR MESSAGE NOTIFICATIONS
-        // ==================================
 
         if (senderType === 'visitor') {
+            void notifyAgentsAboutVisitorMessage({
+                conversation: latestConversation,
+            });
+
             const visitor = await Visitor.findOne({
-                _id: conversation.visitor,
-                organization: conversation.organization,
-                property: conversation.property,
+                _id: latestConversation.visitor,
+                organization: latestConversation.organization,
+                property: latestConversation.property,
             }).select('name email');
 
             const notificationData = {
-                conversationId: conversation._id.toString(),
+                conversationId: latestConversation._id.toString(),
                 visitorName: visitor?.name || null,
                 visitorEmail: visitor?.email || null,
-                isAssigned: Boolean(assignedAgentId),
-                assignedAgentId,
+                isAssigned: Boolean(
+                    latestConversation.assignedAgent
+                ),
+                assignedAgentId:
+                    latestConversation.assignedAgent?.toString() || null,
             };
 
-            if (assignedAgentId) {
-                // ==================================
-                // ASSIGNED CONVERSATION
-                // ==================================
+            const propertyRoom = getPropertyRoom(
+                latestConversation.organization,
+                latestConversation.property
+            );
 
-                // Notify the assigned agent with message content.
+            const adminRoom = getAdminRoom(
+                latestConversation.organization,
+                latestConversation.property
+            );
+
+            if (latestConversation.assignedAgent) {
+                const assignedAgentId =
+                    latestConversation.assignedAgent.toString();
+
                 io.to(getAgentRoom(assignedAgentId)).emit(
                     'notification:visitor-message',
                     {
                         ...notificationData,
-                        message: messageData,
+                        message: message.toObject(),
                     }
                 );
 
-                // Also notify admins of this property.
-                // Admins are allowed to access all conversations.
                 io.to(adminRoom).emit(
                     'notification:visitor-message',
                     {
                         ...notificationData,
-                        message: messageData,
-                    }
-                );
-
-                console.log(
-                    'Assigned visitor notification emitted:',
-                    {
-                        conversationId: conversation._id.toString(),
-                        assignedAgentId,
-                        adminRoom,
+                        message: message.toObject(),
                     }
                 );
             } else {
-                // ==================================
-                // UNASSIGNED CONVERSATION
-                // ==================================
-
-                // Notify all agents and admins in this property.
-                // Only metadata is sent; message content is not exposed.
+                // Property agents receive metadata only.
                 io.to(propertyRoom).emit(
                     'notification:visitor-message',
                     notificationData
                 );
 
-                console.log(
-                    'Unassigned visitor notification emitted:',
+                // Admins can access every conversation.
+                io.to(adminRoom).emit(
+                    'notification:visitor-message',
                     {
-                        conversationId: conversation._id.toString(),
-                        propertyRoom,
+                        ...notificationData,
+                        message: message.toObject(),
                     }
                 );
             }
-
-            // Browser push notification delivery.
-            void notifyAgentsAboutVisitorMessage({
-                conversation,
-            });
         }
 
         callback({
             success: true,
             message: 'Message sent successfully.',
-            data: messageData,
+            data: message.toObject(),
         });
     } catch (error) {
         console.error(
@@ -886,7 +1052,7 @@ const handleSendMessage = async (
 };
 
 // ==========================================
-// TYPING INDICATOR HANDLER
+// TYPING INDICATOR
 // ==========================================
 
 const handleTyping = async (
@@ -898,15 +1064,16 @@ const handleTyping = async (
         const { conversationId } = data || {};
 
         if (
-            !conversationId ||
+            typeof conversationId !== 'string' ||
             !/^[a-f\d]{24}$/i.test(conversationId)
         ) {
             return;
         }
 
-        const propertyActive = await isSocketPropertyActive(socket);
-
-        if (!propertyActive) return;
+        if (!(await isSocketPropertyActive(socket))) {
+            socket.disconnect(true);
+            return;
+        }
 
         const conversation = await Conversation.findOne({
             _id: conversationId,
@@ -923,9 +1090,6 @@ const handleTyping = async (
             conversation.visitor.toString()
         );
 
-        let targetRoom;
-
-        // VISITOR TYPING
         if (socket.data.role === 'visitor') {
             if (!validateVisitorConversation(socket, conversation)) {
                 return;
@@ -941,46 +1105,49 @@ const handleTyping = async (
                     socket.data.propertyId
                 );
 
-                // Notify assigned agent and admins.
                 socket
                     .to(assignedAgentRoom)
                     .to(adminRoom)
                     .emit('typing:update', {
                         conversationId,
-                        role: socket.data.role,
+                        role: 'visitor',
                         isTyping,
                     });
 
                 return;
             }
 
-            // Unassigned conversation: notify property agents.
-            targetRoom = getPropertyRoom(
+            const propertyRoom = getPropertyRoom(
                 socket.data.organizationId,
                 socket.data.propertyId
             );
 
-        // AGENT TYPING
-        } else if (socket.data.role === 'agent') {
+            socket.to(propertyRoom).emit(
+                'typing:update',
+                {
+                    conversationId,
+                    role: 'visitor',
+                    isTyping,
+                }
+            );
+
+            return;
+        }
+
+        if (socket.data.role === 'agent') {
             if (!canAgentAccessConversation(socket, conversation)) {
                 return;
             }
 
-            targetRoom = visitorRoom;
-
-        } else {
-            return;
+            socket.to(visitorRoom).emit(
+                'typing:update',
+                {
+                    conversationId,
+                    role: 'agent',
+                    isTyping,
+                }
+            );
         }
-
-        socket.to(targetRoom).emit(
-            'typing:update',
-            {
-                conversationId,
-                role: socket.data.role,
-                isTyping,
-            }
-        );
-
     } catch (error) {
         console.error(
             'Typing event error:',
@@ -996,9 +1163,7 @@ const handleTyping = async (
 const setVisitorOnline = async (io, socket) => {
     if (socket.data.role !== 'visitor') return;
 
-    const propertyActive = await isSocketPropertyActive(socket);
-
-    if (!propertyActive) {
+    if (!(await isSocketPropertyActive(socket))) {
         throw new Error(
             'Website property or widget is inactive or deleted.'
         );
@@ -1019,6 +1184,7 @@ const setVisitorOnline = async (io, socket) => {
             _id: socket.data.visitorMongoId,
             organization: socket.data.organizationId,
             property: socket.data.propertyId,
+            widget: socket.data.widgetId,
         },
         {
             $set: {
@@ -1030,7 +1196,9 @@ const setVisitorOnline = async (io, socket) => {
         { new: true }
     );
 
-    if (!visitor) return;
+    if (!visitor) {
+        throw new Error('Visitor record no longer exists.');
+    }
 
     const propertyRoom = getPropertyRoom(
         socket.data.organizationId,
@@ -1068,6 +1236,7 @@ const handleVisitorDisconnect = (io, socket) => {
                 .in(visitorRoom)
                 .fetchSockets();
 
+            // Another tab or device is still connected.
             if (activeSockets.length > 0) return;
 
             const lastSeen = new Date();
@@ -1077,6 +1246,7 @@ const handleVisitorDisconnect = (io, socket) => {
                     _id: socket.data.visitorMongoId,
                     organization: socket.data.organizationId,
                     property: socket.data.propertyId,
+                    widget: socket.data.widgetId,
                 },
                 {
                     $set: {
@@ -1170,8 +1340,6 @@ const initializeSocketServer = (httpServer) => {
         );
 
         try {
-            // AGENT CONNECTION
-
             if (socket.data.role === 'agent') {
                 const propertyRoom = getPropertyRoom(
                     socket.data.organizationId,
@@ -1184,7 +1352,6 @@ const initializeSocketServer = (httpServer) => {
                     getAgentRoom(socket.data.userId)
                 );
 
-                // Admins have a separate private message room.
                 if (socket.data.membershipRole === 'admin') {
                     await socket.join(
                         getAdminRoom(
@@ -1198,17 +1365,8 @@ const initializeSocketServer = (httpServer) => {
                     userId: socket.data.userId,
                     propertyRoom,
                     membershipRole: socket.data.membershipRole,
-                    adminRoom:
-                        socket.data.membershipRole === 'admin'
-                            ? getAdminRoom(
-                                socket.data.organizationId,
-                                socket.data.propertyId
-                            )
-                            : null,
                 });
             }
-
-            // VISITOR CONNECTION
 
             if (socket.data.role === 'visitor') {
                 await setVisitorOnline(io, socket);
@@ -1248,7 +1406,7 @@ const initializeSocketServer = (httpServer) => {
         }
 
         // ==================================
-        // CONVERSATION JOIN EVENT
+        // CONVERSATION JOIN
         // ==================================
 
         socket.on(
@@ -1280,7 +1438,7 @@ const initializeSocketServer = (httpServer) => {
         );
 
         // ==================================
-        // MESSAGE EVENT
+        // SEND MESSAGE
         // ==================================
 
         socket.on(
@@ -1296,15 +1454,15 @@ const initializeSocketServer = (httpServer) => {
         );
 
         // ==================================
-        // TYPING EVENTS
+        // TYPING
         // ==================================
 
         socket.on('typing:start', (data) => {
-            handleTyping(socket, data, true);
+            void handleTyping(socket, data, true);
         });
 
         socket.on('typing:stop', (data) => {
-            handleTyping(socket, data, false);
+            void handleTyping(socket, data, false);
         });
 
         // ==================================
