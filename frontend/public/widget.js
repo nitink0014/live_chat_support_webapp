@@ -28,8 +28,7 @@ function loadWidgetCSS() {
     const cssUrl = new URL('widget.css', installationScript.src);
 
     // Force the browser to download the latest CSS
-    cssUrl.searchParams.set('v', '20261130-2');
-
+cssUrl.searchParams.set('v', '20261228-1');
     let link = document.querySelector(
         'link[data-chat-support-css]'
     );
@@ -765,16 +764,12 @@ function loadWidgetCSS() {
 
                 socket.on('typing:update', handleAgentTyping);
 
-                socket.on('connect_error', (error) => {
-                    console.error(
-                        'Chat Support socket error:',
-                        error.message
-                    );
-
-                    showMessageError(
-                        'Live connection unavailable. Please try again shortly.'
-                    );
-                });
+               socket.on('connect_error', (error) => {
+    console.warn(
+        'Chat Support realtime connection unavailable:',
+        error.message
+    );
+});
 
                 socket.on('disconnect', () => {
                     stopVisitorTyping();
@@ -789,7 +784,10 @@ function loadWidgetCSS() {
                     error
                 );
 
-                showMessageError('Unable to connect to live chat.');
+             console.warn(
+    'Chat Support realtime initialization skipped:',
+    error
+);
             }
         }
 
@@ -868,12 +866,44 @@ function loadWidgetCSS() {
                 return;
             }
 
-            if (!socket?.connected) {
-                showMessageError(
-                    'Chat server is disconnected. Please try again.'
-                );
-                return;
-            }
+           sending = true;
+sendButton.disabled = true;
+
+showMessageError('');
+stopVisitorTyping();
+
+try {
+    const { visitorId } = getVisitorIdentity();
+
+    const response = await apiRequest('/conversations/messages', {
+        method: 'POST',
+        body: JSON.stringify({
+            publicKey,
+            visitorId,
+            conversationId,
+            content,
+        }),
+    });
+
+    if (response.data) {
+        addMessage(response.data);
+    }
+
+    messageInput.value = '';
+    showMessageError('');
+    messageInput.focus();
+
+} catch (error) {
+    console.error('Chat Support message send failed:', error);
+
+    showMessageError(
+        'Message could not be sent right now. Please try again.'
+    );
+
+} finally {
+    sending = false;
+    sendButton.disabled = false;
+}
 
             sending = true;
             sendButton.disabled = true;
