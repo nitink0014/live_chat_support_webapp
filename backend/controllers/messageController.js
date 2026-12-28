@@ -376,35 +376,99 @@ export const sendVisitorMessage = async (req, res) => {
 
         const { widget, property } = context;
 
-        const visitor = await Visitor.findOne({
-            organization: widget.organization,
-            property: property._id,
-            widget: widget._id,
-            visitorId: visitorId.trim(),
-        })
-            .select('_id')
-            .lean();
-
-        if (!visitor) {
-            return res.status(404).json({
-                success: false,
-                message: 'Visitor not found.',
-            });
-        }
-
-        const conversation = await Conversation.findOne({
-            _id: conversationId,
-            organization: widget.organization,
-            property: property._id,
-            widget: widget._id,
-            visitor: visitor._id,
-            status: 'open',
-        });
+        /*
+         * Validate visitor and conversation in one
+         * MongoDB aggregation request.
+         *
+         * Conversation.visitor must match the visitor
+         * belonging to this organization, property,
+         * widget and visitorId.
+         */
+        const [conversation] = await Conversation.aggregate([
+            {
+                $match: {
+                    _id: new mongoose.Types.ObjectId(
+                        conversationId
+                    ),
+                    organization: widget.organization,
+                    property: property._id,
+                    widget: widget._id,
+                    status: 'open',
+                },
+            },
+            {
+                $lookup: {
+                    from: Visitor.collection.name,
+                    let: {
+                        conversationVisitorId: '$visitor',
+                    },
+                    pipeline: [
+                        {
+                            $match: {
+                                $expr: {
+                                    $and: [
+                                        {
+                                            $eq: [
+                                                '$_id',
+                                                '$$conversationVisitorId',
+                                            ],
+                                        },
+                                        {
+                                            $eq: [
+                                                '$organization',
+                                                widget.organization,
+                                            ],
+                                        },
+                                        {
+                                            $eq: [
+                                                '$property',
+                                                property._id,
+                                            ],
+                                        },
+                                        {
+                                            $eq: [
+                                                '$widget',
+                                                widget._id,
+                                            ],
+                                        },
+                                        {
+                                            $eq: [
+                                                '$visitorId',
+                                                visitorId.trim(),
+                                            ],
+                                        },
+                                    ],
+                                },
+                            },
+                        },
+                        {
+                            $project: {
+                                _id: 1,
+                            },
+                        },
+                    ],
+                    as: 'validatedVisitor',
+                },
+            },
+            {
+                $match: {
+                    'validatedVisitor.0': {
+                        $exists: true,
+                    },
+                },
+            },
+            {
+                $project: {
+                    validatedVisitor: 0,
+                },
+            },
+        ]);
 
         if (!conversation) {
             return res.status(404).json({
                 success: false,
-                message: 'Open conversation not found.',
+                message:
+                    'Visitor or open conversation not found.',
             });
         }
 
@@ -415,7 +479,7 @@ export const sendVisitorMessage = async (req, res) => {
             content: validation.content,
             additionalConversationFilter: {
                 widget: widget._id,
-                visitor: visitor._id,
+                visitor: conversation.visitor,
             },
         });
 
