@@ -23,27 +23,24 @@
     }
 
     // LOAD WIDGET CSS
- 
-function loadWidgetCSS() {
-    const cssUrl = new URL('widget.css', installationScript.src);
+    function loadWidgetCSS() {
+        const cssUrl = new URL('widget.css', installationScript.src);
 
-    // Force the browser to download the latest CSS
-cssUrl.searchParams.set('v', '20261228-1');
-    let link = document.querySelector(
-        'link[data-chat-support-css]'
-    );
+        cssUrl.searchParams.set('v', '20261228-2');
 
-    if (!link) {
-        link = document.createElement('link');
-        link.rel = 'stylesheet';
-        link.dataset.chatSupportCss = 'true';
-        document.head.appendChild(link);
+        let link = document.querySelector(
+            'link[data-chat-support-css]'
+        );
+
+        if (!link) {
+            link = document.createElement('link');
+            link.rel = 'stylesheet';
+            link.dataset.chatSupportCss = 'true';
+            document.head.appendChild(link);
+        }
+
+        link.href = cssUrl.href;
     }
-
-    link.href = cssUrl.href;
-}
-
-
 
     // LOAD SOCKET.IO CLIENT
     function loadSocketClient() {
@@ -708,6 +705,13 @@ cssUrl.searchParams.set('v', '20261228-1');
                 const io = await loadSocketClient();
                 const { visitorId } = getVisitorIdentity();
 
+                // Prevent duplicate socket connections.
+                if (socket) {
+                    socket.removeAllListeners();
+                    socket.disconnect();
+                    socket = null;
+                }
+
                 socket = io(socketUrl, {
                     autoConnect: false,
                     transports: ['websocket', 'polling'],
@@ -723,7 +727,7 @@ cssUrl.searchParams.set('v', '20261228-1');
                     socket.emit(
                         'conversation:join',
                         { conversationId },
-                        async (response) => {
+                        (response) => {
                             if (!response?.success) {
                                 showMessageError(
                                     response?.message ||
@@ -733,12 +737,6 @@ cssUrl.searchParams.set('v', '20261228-1');
                             }
 
                             showMessageError('');
-
-                            try {
-                                await fetchMessages();
-                            } catch (error) {
-                                showMessageError(error.message);
-                            }
                         }
                     );
                 });
@@ -764,12 +762,12 @@ cssUrl.searchParams.set('v', '20261228-1');
 
                 socket.on('typing:update', handleAgentTyping);
 
-               socket.on('connect_error', (error) => {
-    console.warn(
-        'Chat Support realtime connection unavailable:',
-        error.message
-    );
-});
+                socket.on('connect_error', (error) => {
+                    console.warn(
+                        'Chat Support realtime connection unavailable:',
+                        error.message
+                    );
+                });
 
                 socket.on('disconnect', () => {
                     stopVisitorTyping();
@@ -778,22 +776,25 @@ cssUrl.searchParams.set('v', '20261228-1');
                 });
 
                 socket.connect();
+
             } catch (error) {
                 console.error(
                     'Chat Support socket initialization error:',
                     error
                 );
 
-             console.warn(
-    'Chat Support realtime initialization skipped:',
-    error
-);
+                console.warn(
+                    'Chat Support realtime initialization skipped:',
+                    error
+                );
             }
         }
 
         // START CONVERSATION
         async function startChat(event) {
             event.preventDefault();
+
+            if (startButton.disabled) return;
 
             const name = nameInput.value.trim();
             const email = emailInput.value.trim();
@@ -813,10 +814,18 @@ cssUrl.searchParams.set('v', '20261228-1');
             showStartError('');
 
             try {
+                // First create/update the visitor record.
                 await trackVisitor();
-                await identifyVisitor(name, email);
 
-                const conversation = await createOrGetConversation();
+                // These requests can run together after visitor tracking.
+                const [, conversation] = await Promise.all([
+                    identifyVisitor(name, email),
+                    createOrGetConversation(),
+                ]);
+
+                if (!conversation?._id) {
+                    throw new Error('Unable to create conversation.');
+                }
 
                 conversationId = conversation._id;
                 chatStarted = true;
@@ -829,12 +838,28 @@ cssUrl.searchParams.set('v', '20261228-1');
 
                 showConversationUI();
 
-                await fetchMessages();
-                await connectVisitorSocket();
+                // Load history and connect socket simultaneously.
+                const results = await Promise.allSettled([
+                    fetchMessages(),
+                    connectVisitorSocket(),
+                ]);
+
+                results.forEach((result) => {
+                    if (result.status === 'rejected') {
+                        console.warn(
+                            'Chat Support: Some chat resources could not load.',
+                            result.reason
+                        );
+                    }
+                });
+
             } catch (error) {
                 console.error('Start chat error:', error);
 
-                showStartError(error.message || 'Unable to start chat.');
+                showStartError(
+                    error.message || 'Unable to start chat.'
+                );
+
             } finally {
                 startButton.disabled = false;
                 startButton.textContent = 'Start Chat';
@@ -853,9 +878,6 @@ cssUrl.searchParams.set('v', '20261228-1');
             renderMessages();
         }
 
-        // SEND MESSAGE
-     
-// SEND MESSAGE
         // SEND MESSAGE
         async function sendMessage(event) {
             event.preventDefault();
@@ -884,8 +906,8 @@ cssUrl.searchParams.set('v', '20261228-1');
                         publicKey,
                         visitorId,
                         conversationId,
-                        content
-                    })
+                        content,
+                    }),
                 });
 
                 if (response.data) {
@@ -897,6 +919,7 @@ cssUrl.searchParams.set('v', '20261228-1');
 
             } catch (error) {
                 console.error('Chat Support message send failed:', error);
+
                 showMessageError(
                     'Message could not be sent right now. Please try again.'
                 );
@@ -908,7 +931,6 @@ cssUrl.searchParams.set('v', '20261228-1');
         }
 
         messageForm.addEventListener('submit', sendMessage);
-
 
         // RESTORE PREVIOUS CONVERSATION
         async function restoreConversation() {
@@ -925,7 +947,10 @@ cssUrl.searchParams.set('v', '20261228-1');
             if (cachedMessages) {
                 try {
                     const parsed = JSON.parse(cachedMessages);
-                    if (Array.isArray(parsed)) messages = parsed;
+
+                    if (Array.isArray(parsed)) {
+                        messages = parsed;
+                    }
                 } catch {
                     messages = [];
                 }
@@ -938,6 +963,10 @@ cssUrl.searchParams.set('v', '20261228-1');
                 await trackVisitor();
 
                 const conversation = await createOrGetConversation();
+
+                if (!conversation?._id) {
+                    throw new Error('Unable to restore conversation.');
+                }
 
                 const savedConversationId = getStoredValue(
                     storageKeys.conversation
@@ -956,8 +985,21 @@ cssUrl.searchParams.set('v', '20261228-1');
 
                 showConversationUI();
 
-                await fetchMessages();
-                await connectVisitorSocket();
+                // Load history and connect socket simultaneously.
+                const results = await Promise.allSettled([
+                    fetchMessages(),
+                    connectVisitorSocket(),
+                ]);
+
+                results.forEach((result) => {
+                    if (result.status === 'rejected') {
+                        console.warn(
+                            'Chat Support: Some restored chat resources could not load.',
+                            result.reason
+                        );
+                    }
+                });
+
             } catch (error) {
                 console.error('Conversation restore error:', error);
 
@@ -968,6 +1010,7 @@ cssUrl.searchParams.set('v', '20261228-1');
                 startSection.hidden = false;
                 conversationSection.hidden = true;
                 composer.hidden = true;
+
             } finally {
                 startButton.disabled = false;
                 startButton.textContent = 'Start Chat';
