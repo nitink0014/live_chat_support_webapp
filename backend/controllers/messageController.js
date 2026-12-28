@@ -21,6 +21,7 @@ const MAX_MESSAGE_LENGTH = 5000;
 // HELPERS
 // ==========================================
 
+
 const getActiveWidgetContext = async (req) => {
     const publicKey =
         req.body?.publicKey ||
@@ -39,7 +40,9 @@ const getActiveWidgetContext = async (req) => {
     const widget = await Widget.findOne({
         publicKey: publicKey.trim(),
         isEnabled: true,
-    });
+    })
+        .select('_id property organization publicKey')
+        .lean();
 
     if (!widget) {
         return {
@@ -48,12 +51,25 @@ const getActiveWidgetContext = async (req) => {
         };
     }
 
-    const property = await Property.findOne({
-        _id: widget.property,
-        organization: widget.organization,
-        status: 'active',
-        isDeleted: { $ne: true },
-    });
+    // Property and Organization are independent lookups.
+    // Run both queries simultaneously.
+    const [property, organization] = await Promise.all([
+        Property.findOne({
+            _id: widget.property,
+            organization: widget.organization,
+            status: 'active',
+            isDeleted: { $ne: true },
+        })
+            .select('_id organization allowedDomains')
+            .lean(),
+
+        Organization.findOne({
+            _id: widget.organization,
+            status: 'active',
+        })
+            .select('_id status')
+            .lean(),
+    ]);
 
     if (!property) {
         return {
@@ -61,11 +77,6 @@ const getActiveWidgetContext = async (req) => {
             status: 404,
         };
     }
-
-    const organization = await Organization.findOne({
-        _id: widget.organization,
-        status: 'active',
-    });
 
     if (!organization) {
         return {
@@ -281,12 +292,14 @@ export const sendVisitorMessage = async (req, res) => {
 
         const { widget, property } = context;
 
-        const visitor = await Visitor.findOne({
-            organization: widget.organization,
-            property: property._id,
-            widget: widget._id,
-            visitorId: visitorId.trim(),
-        });
+      const visitor = await Visitor.findOne({
+    organization: widget.organization,
+    property: property._id,
+    widget: widget._id,
+    visitorId: visitorId.trim(),
+})
+    .select('_id')
+    .lean();
 
         if (!visitor) {
             return res.status(404).json({
