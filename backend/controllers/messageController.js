@@ -1,3 +1,4 @@
+
 import mongoose from 'mongoose';
 
 import Message from '../models/Message.js';
@@ -21,7 +22,10 @@ const MAX_MESSAGE_LENGTH = 5000;
 // HELPERS
 // ==========================================
 
-
+/*
+ * Fetch active widget, property and organization
+ * using a single MongoDB aggregation request.
+ */
 const getActiveWidgetContext = async (req) => {
     const publicKey =
         req.body?.publicKey ||
@@ -37,53 +41,120 @@ const getActiveWidgetContext = async (req) => {
         };
     }
 
-    const widget = await Widget.findOne({
-        publicKey: publicKey.trim(),
-        isEnabled: true,
-    })
-        .select('_id property organization publicKey')
-        .lean();
-
-    if (!widget) {
-        return {
-            error: 'Widget not found or disabled.',
-            status: 404,
-        };
-    }
-
-    // Property and Organization are independent lookups.
-    // Run both queries simultaneously.
-    const [property, organization] = await Promise.all([
-        Property.findOne({
-            _id: widget.property,
-            organization: widget.organization,
-            status: 'active',
-            isDeleted: { $ne: true },
-        })
-            .select('_id organization allowedDomains')
-            .lean(),
-
-        Organization.findOne({
-            _id: widget.organization,
-            status: 'active',
-        })
-            .select('_id status')
-            .lean(),
+    const [record] = await Widget.aggregate([
+        {
+            $match: {
+                publicKey: publicKey.trim(),
+                isEnabled: true,
+            },
+        },
+        {
+            $lookup: {
+                from: Property.collection.name,
+                let: {
+                    propertyId: '$property',
+                    organizationId: '$organization',
+                },
+                pipeline: [
+                    {
+                        $match: {
+                            $expr: {
+                                $and: [
+                                    {
+                                        $eq: [
+                                            '$_id',
+                                            '$$propertyId',
+                                        ],
+                                    },
+                                    {
+                                        $eq: [
+                                            '$organization',
+                                            '$$organizationId',
+                                        ],
+                                    },
+                                ],
+                            },
+                            status: 'active',
+                            isDeleted: {
+                                $ne: true,
+                            },
+                        },
+                    },
+                    {
+                        $project: {
+                            _id: 1,
+                            organization: 1,
+                            allowedDomains: 1,
+                        },
+                    },
+                    {
+                        $lookup: {
+                            from: Organization.collection.name,
+                            let: {
+                                organizationId: '$organization',
+                            },
+                            pipeline: [
+                                {
+                                    $match: {
+                                        $expr: {
+                                            $and: [
+                                                {
+                                                    $eq: [
+                                                        '$_id',
+                                                        '$$organizationId',
+                                                    ],
+                                                },
+                                                {
+                                                    $eq: [
+                                                        '$status',
+                                                        'active',
+                                                    ],
+                                                },
+                                            ],
+                                        },
+                                    },
+                                },
+                                {
+                                    $project: {
+                                        _id: 1,
+                                        status: 1,
+                                    },
+                                },
+                            ],
+                            as: 'activeOrganization',
+                        },
+                    },
+                    {
+                        $unwind: '$activeOrganization',
+                    },
+                ],
+                as: 'activeProperty',
+            },
+        },
+        {
+            $unwind: '$activeProperty',
+        },
+        {
+            $project: {
+                _id: 1,
+                publicKey: 1,
+                organization: 1,
+                activeProperty: 1,
+            },
+        },
     ]);
 
-    if (!property) {
+    if (!record) {
         return {
-            error: 'Website property is unavailable.',
+            error: 'Widget not found or unavailable.',
             status: 404,
         };
     }
 
-    if (!organization) {
-        return {
-            error: 'Organization is unavailable.',
-            status: 404,
-        };
-    }
+    const {
+        activeOrganization,
+        ...property
+    } = record.activeProperty;
 
     if (
         !isAllowedWidgetOrigin(
@@ -97,7 +168,18 @@ const getActiveWidgetContext = async (req) => {
         };
     }
 
-    return { widget, property, organization };
+    const widget = {
+        _id: record._id,
+        property: property._id,
+        organization: record.organization,
+        publicKey: record.publicKey,
+    };
+
+    return {
+        widget,
+        property,
+        organization: activeOrganization,
+    };
 };
 
 const hasConversationPermission = (req) =>
@@ -158,8 +240,7 @@ const validateMessageContent = (content) => {
  * the chance of saving a message after a conversation is closed
  * or reassigned.
  *
- * This intentionally does not require MongoDB transactions, so it
- * can also run on MongoDB deployments without transaction support.
+ * This intentionally does not require MongoDB transactions.
  */
 const saveMessageAndUpdateConversation = async ({
     conversation,
@@ -215,7 +296,9 @@ const saveMessageAndUpdateConversation = async ({
         });
 
         if (!stillValid) {
-            await Message.deleteOne({ _id: message._id });
+            await Message.deleteOne({
+                _id: message._id,
+            });
 
             throw new Error(
                 'Conversation is no longer available or its assignment changed.'
@@ -237,6 +320,7 @@ const broadcastMessage = async ({
         console.error(
             'Socket.IO instance unavailable. Message was saved but could not be broadcast.'
         );
+
         return;
     }
 
@@ -292,14 +376,14 @@ export const sendVisitorMessage = async (req, res) => {
 
         const { widget, property } = context;
 
-      const visitor = await Visitor.findOne({
-    organization: widget.organization,
-    property: property._id,
-    widget: widget._id,
-    visitorId: visitorId.trim(),
-})
-    .select('_id')
-    .lean();
+        const visitor = await Visitor.findOne({
+            organization: widget.organization,
+            property: property._id,
+            widget: widget._id,
+            visitorId: visitorId.trim(),
+        })
+            .select('_id')
+            .lean();
 
         if (!visitor) {
             return res.status(404).json({
@@ -424,9 +508,13 @@ export const getConversationMessages = async (req, res) => {
             organization: req.organizationId,
             property: req.propertyId,
             conversation: conversation._id,
-            isDeleted: { $ne: true },
+            isDeleted: {
+                $ne: true,
+            },
         })
-            .sort({ createdAt: 1 })
+            .sort({
+                createdAt: 1,
+            })
             .lean();
 
         return res.status(200).json({
@@ -486,7 +574,9 @@ export const getVisitorConversationMessages = async (req, res) => {
             property: property._id,
             widget: widget._id,
             visitorId: visitorId.trim(),
-        });
+        })
+            .select('_id')
+            .lean();
 
         if (!visitor) {
             return res.status(404).json({
@@ -501,7 +591,9 @@ export const getVisitorConversationMessages = async (req, res) => {
             property: property._id,
             widget: widget._id,
             visitor: visitor._id,
-        });
+        })
+            .select('_id organization property widget visitor')
+            .lean();
 
         if (!conversation) {
             return res.status(404).json({
@@ -514,12 +606,16 @@ export const getVisitorConversationMessages = async (req, res) => {
             organization: widget.organization,
             property: property._id,
             conversation: conversation._id,
-            isDeleted: { $ne: true },
+            isDeleted: {
+                $ne: true,
+            },
         })
             .select(
                 '_id conversation senderType sender content messageType status createdAt'
             )
-            .sort({ createdAt: 1 })
+            .sort({
+                createdAt: 1,
+            })
             .lean();
 
         return res.status(200).json({
