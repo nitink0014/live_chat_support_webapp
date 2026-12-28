@@ -854,6 +854,9 @@ cssUrl.searchParams.set('v', '20261228-1');
         }
 
         // SEND MESSAGE
+     
+// SEND MESSAGE
+        // SEND MESSAGE
         async function sendMessage(event) {
             event.preventDefault();
 
@@ -866,77 +869,46 @@ cssUrl.searchParams.set('v', '20261228-1');
                 return;
             }
 
-           sending = true;
-sendButton.disabled = true;
-
-showMessageError('');
-stopVisitorTyping();
-
-try {
-    const { visitorId } = getVisitorIdentity();
-
-    const response = await apiRequest('/conversations/messages', {
-        method: 'POST',
-        body: JSON.stringify({
-            publicKey,
-            visitorId,
-            conversationId,
-            content,
-        }),
-    });
-
-    if (response.data) {
-        addMessage(response.data);
-    }
-
-    messageInput.value = '';
-    showMessageError('');
-    messageInput.focus();
-
-} catch (error) {
-    console.error('Chat Support message send failed:', error);
-
-    showMessageError(
-        'Message could not be sent right now. Please try again.'
-    );
-
-} finally {
-    sending = false;
-    sendButton.disabled = false;
-}
-
             sending = true;
             sendButton.disabled = true;
 
             showMessageError('');
             stopVisitorTyping();
 
-            socket.emit(
-                'message:send',
-                { conversationId, content },
-                (response) => {
-                    sending = false;
-                    sendButton.disabled = false;
+            try {
+                const { visitorId } = getVisitorIdentity();
 
-                    if (!response?.success) {
-                        showMessageError(
-                            response?.message || 'Unable to send message.'
-                        );
-                        return;
-                    }
+                const response = await apiRequest('/conversations/messages', {
+                    method: 'POST',
+                    body: JSON.stringify({
+                        publicKey,
+                        visitorId,
+                        conversationId,
+                        content
+                    })
+                });
 
-                    if (response.data) {
-                        addMessage(response.data);
-                    }
-
-                    messageInput.value = '';
-                    showMessageError('');
-                    messageInput.focus();
+                if (response.data) {
+                    addMessage(response.data);
                 }
-            );
+
+                messageInput.value = '';
+                messageInput.focus();
+
+            } catch (error) {
+                console.error('Chat Support message send failed:', error);
+                showMessageError(
+                    'Message could not be sent right now. Please try again.'
+                );
+
+            } finally {
+                sending = false;
+                sendButton.disabled = false;
+            }
         }
 
         messageForm.addEventListener('submit', sendMessage);
+
 
         // RESTORE PREVIOUS CONVERSATION
         async function restoreConversation() {
