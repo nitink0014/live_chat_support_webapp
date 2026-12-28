@@ -20,7 +20,7 @@
     const widgetUrl = new URL('widget.js', scriptUrl);
 
     // Updated cache-busting version
-    widgetUrl.widgetUrl.searchParams.set('v', '20261228-1');
+   widgetUrl.searchParams.set('v', '20261228-1');
 
     const widgetScript = document.createElement('script');
 
