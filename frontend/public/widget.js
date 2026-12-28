@@ -26,7 +26,7 @@
     function loadWidgetCSS() {
         const cssUrl = new URL('widget.css', installationScript.src);
 
-        cssUrl.searchParams.set('v', '20261228-2');
+        cssUrl.searchParams.set('v', '20261228-3');
 
         let link = document.querySelector(
             'link[data-chat-support-css]'
@@ -67,6 +67,7 @@
                 };
 
                 script.onerror = () => {
+                    window.__CHAT_SUPPORT_SOCKET_SCRIPT__ = null;
                     reject(new Error('Unable to load Socket.IO client.'));
                 };
 
@@ -178,14 +179,17 @@
         return data;
     }
 
-    // TRACK VISITOR
-    async function trackVisitor() {
+    // COMBINED VISITOR STARTUP
+    // Replaces trackVisitor + identifyVisitor + createOrGetConversation.
+    async function startVisitorConversation(name, email) {
         const { visitorId, browserId } = getVisitorIdentity();
 
         const visitorData = {
             publicKey,
             visitorId,
             browserId,
+            name,
+            email,
             currentPage: window.location.href,
             referrer: document.referrer || '',
             userAgent: navigator.userAgent,
@@ -196,41 +200,13 @@
             device: getDeviceType(),
         };
 
-        return apiRequest('/visitors/track', {
+        const data = await apiRequest('/conversations/start', {
             method: 'POST',
             body: JSON.stringify(visitorData),
         });
-    }
-
-    // IDENTIFY VISITOR
-    async function identifyVisitor(name, email) {
-        const { visitorId } = getVisitorIdentity();
-
-        return apiRequest('/visitors/identify', {
-            method: 'POST',
-            body: JSON.stringify({
-                publicKey,
-                visitorId,
-                name,
-                email,
-            }),
-        });
-    }
-
-    // CREATE OR RESTORE CONVERSATION
-    async function createOrGetConversation() {
-        const { visitorId } = getVisitorIdentity();
-
-        const data = await apiRequest('/conversations', {
-            method: 'POST',
-            body: JSON.stringify({
-                publicKey,
-                visitorId,
-            }),
-        });
 
         if (!data.conversation?._id) {
-            throw new Error('Unable to create conversation.');
+            throw new Error('Unable to start conversation.');
         }
 
         return data.conversation;
@@ -790,6 +766,23 @@
             }
         }
 
+        // LOAD CHAT RESOURCES
+        async function loadChatResources() {
+            const results = await Promise.allSettled([
+                fetchMessages(),
+                connectVisitorSocket(),
+            ]);
+
+            results.forEach((result) => {
+                if (result.status === 'rejected') {
+                    console.warn(
+                        'Chat Support: Some chat resources could not load.',
+                        result.reason
+                    );
+                }
+            });
+        }
+
         // START CONVERSATION
         async function startChat(event) {
             event.preventDefault();
@@ -813,19 +806,21 @@
             startButton.textContent = 'Starting chat...';
             showStartError('');
 
+            // Start loading Socket.IO while the API request is running.
+            // Socket failure will not block conversation creation.
+            loadSocketClient().catch((error) => {
+                console.warn(
+                    'Chat Support: Socket client preload failed.',
+                    error
+                );
+            });
+
             try {
-                // First create/update the visitor record.
-                await trackVisitor();
-
-                // These requests can run together after visitor tracking.
-                const [, conversation] = await Promise.all([
-                    identifyVisitor(name, email),
-                    createOrGetConversation(),
-                ]);
-
-                if (!conversation?._id) {
-                    throw new Error('Unable to create conversation.');
-                }
+                // One API request replaces three separate requests.
+                const conversation = await startVisitorConversation(
+                    name,
+                    email
+                );
 
                 conversationId = conversation._id;
                 chatStarted = true;
@@ -838,20 +833,8 @@
 
                 showConversationUI();
 
-                // Load history and connect socket simultaneously.
-                const results = await Promise.allSettled([
-                    fetchMessages(),
-                    connectVisitorSocket(),
-                ]);
-
-                results.forEach((result) => {
-                    if (result.status === 'rejected') {
-                        console.warn(
-                            'Chat Support: Some chat resources could not load.',
-                            result.reason
-                        );
-                    }
-                });
+                // Fetch history and connect realtime in parallel.
+                await loadChatResources();
 
             } catch (error) {
                 console.error('Start chat error:', error);
@@ -900,6 +883,8 @@
             try {
                 const { visitorId } = getVisitorIdentity();
 
+                // Keep visitor message sending REST-only.
+                // Do not emit message:send through Socket.IO.
                 const response = await apiRequest('/conversations/messages', {
                     method: 'POST',
                     body: JSON.stringify({
@@ -959,10 +944,19 @@
             startButton.disabled = true;
             startButton.textContent = 'Restoring chat...';
 
-            try {
-                await trackVisitor();
+            loadSocketClient().catch((error) => {
+                console.warn(
+                    'Chat Support: Socket client preload failed.',
+                    error
+                );
+            });
 
-                const conversation = await createOrGetConversation();
+            try {
+                // Restore using the same combined endpoint.
+                const conversation = await startVisitorConversation(
+                    savedName,
+                    savedEmail
+                );
 
                 if (!conversation?._id) {
                     throw new Error('Unable to restore conversation.');
@@ -985,20 +979,7 @@
 
                 showConversationUI();
 
-                // Load history and connect socket simultaneously.
-                const results = await Promise.allSettled([
-                    fetchMessages(),
-                    connectVisitorSocket(),
-                ]);
-
-                results.forEach((result) => {
-                    if (result.status === 'rejected') {
-                        console.warn(
-                            'Chat Support: Some restored chat resources could not load.',
-                            result.reason
-                        );
-                    }
-                });
+                await loadChatResources();
 
             } catch (error) {
                 console.error('Conversation restore error:', error);

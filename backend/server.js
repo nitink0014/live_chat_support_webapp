@@ -102,14 +102,16 @@ const isPublicWidgetRequest = (req) => {
         return true;
     }
 
-    // Public conversation creation
-    if (
-        method === 'POST' &&
-        path === '/api/conversations'
-    ) {
-        return true;
-    }
-
+   // Public conversation creation
+if (
+    method === 'POST' &&
+    [
+        '/api/conversations',
+        '/api/conversations/start',
+    ].includes(path)
+) {
+    return true;
+}
     // Public visitor messages
     if (
         method === 'POST' &&

@@ -239,6 +239,198 @@ export const createOrGetConversation = async (req, res) => {
     }
 };
 
+
+export const startVisitorConversation = async (req, res) => {
+    try {
+        const {
+            publicKey,
+            visitorId,
+            browserId,
+            name,
+            email,
+            currentPage,
+            referrer,
+            browserName,
+            browserVersion,
+            operatingSystem,
+            operatingSystemVersion,
+            device,
+        } = req.body || {};
+
+        if (
+            typeof visitorId !== 'string' ||
+            !visitorId.trim() ||
+            visitorId.trim().length > 150
+        ) {
+            return res.status(400).json({
+                success: false,
+                message: 'A valid visitor ID is required.',
+            });
+        }
+
+        if (
+            typeof browserId !== 'string' ||
+            !browserId.trim() ||
+            browserId.trim().length > 150
+        ) {
+            return res.status(400).json({
+                success: false,
+                message: 'A valid browser ID is required.',
+            });
+        }
+
+        if (
+            typeof name !== 'string' ||
+            name.trim().length < 2 ||
+            name.trim().length > 80
+        ) {
+            return res.status(400).json({
+                success: false,
+                message: 'Name must be between 2 and 80 characters.',
+            });
+        }
+
+        if (
+            typeof email !== 'string' ||
+            !/^[^\s@]+@[^\s@]+\.[^\s@]+$/.test(email.trim())
+        ) {
+            return res.status(400).json({
+                success: false,
+                message: 'Please provide a valid email address.',
+            });
+        }
+
+        const context = await getActiveWidgetContext(req);
+
+        if (context.error) {
+            return res.status(context.status).json({
+                success: false,
+                message: context.error,
+            });
+        }
+
+        const { widget, property } = context;
+
+        const validDevices = [
+            'desktop',
+            'mobile',
+            'tablet',
+            'unknown',
+        ];
+
+        // Create or update visitor and save identification together.
+        const visitor = await Visitor.findOneAndUpdate(
+            {
+                organization: widget.organization,
+                property: property._id,
+                widget: widget._id,
+                visitorId: visitorId.trim(),
+            },
+            {
+                $set: {
+                    organization: widget.organization,
+                    property: property._id,
+                    widget: widget._id,
+                    visitorId: visitorId.trim(),
+                    browserId: browserId.trim(),
+                    name: name.trim(),
+                    email: email.trim().toLowerCase(),
+                    currentPage: currentPage || null,
+                    referrer: referrer || null,
+                    browserName: browserName || 'Unknown',
+                    browserVersion: browserVersion || null,
+                    operatingSystem: operatingSystem || 'Unknown',
+                    operatingSystemVersion:
+                        operatingSystemVersion || null,
+                    device: validDevices.includes(device)
+                        ? device
+                        : 'unknown',
+                    userAgent: req.get('user-agent') || null,
+                    ipAddress: req.ip || null,
+                    isOnline: true,
+                    lastSeen: new Date(),
+                },
+            },
+            {
+                new: true,
+                upsert: true,
+                runValidators: true,
+                setDefaultsOnInsert: true,
+            }
+        );
+
+        let conversation = await Conversation.findOne({
+            organization: widget.organization,
+            property: property._id,
+            widget: widget._id,
+            visitor: visitor._id,
+            status: 'open',
+        }).sort({ lastMessageAt: -1 });
+
+        let created = false;
+
+        if (!conversation) {
+            try {
+                conversation = await Conversation.create({
+                    organization: widget.organization,
+                    property: property._id,
+                    widget: widget._id,
+                    visitor: visitor._id,
+                    assignedAgent: null,
+                    status: 'open',
+                    lastMessage: '',
+                    lastMessageSenderType: null,
+                    lastMessageAt: new Date(),
+                });
+
+                created = true;
+            } catch (error) {
+                // Handle simultaneous requests for the same visitor.
+                if (error.code !== 11000) {
+                    throw error;
+                }
+
+                conversation = await Conversation.findOne({
+                    organization: widget.organization,
+                    property: property._id,
+                    widget: widget._id,
+                    visitor: visitor._id,
+                    status: 'open',
+                }).sort({ lastMessageAt: -1 });
+
+                if (!conversation) {
+                    throw error;
+                }
+            }
+        }
+
+        return res.status(created ? 201 : 200).json({
+            success: true,
+            message: created
+                ? 'Visitor and conversation started successfully.'
+                : 'Visitor and conversation retrieved successfully.',
+            visitor: {
+                _id: visitor._id,
+                visitorId: visitor.visitorId,
+                name: visitor.name,
+                email: visitor.email,
+            },
+            conversation,
+        });
+
+    } catch (error) {
+        console.error('Start visitor conversation error:', error);
+
+        return res.status(500).json({
+            success: false,
+            message: 'Unable to start visitor conversation.',
+        });
+    }
+};
+
+
+
+
 // ==========================================
 // 2. GET PROPERTY CONVERSATIONS
 // ==========================================

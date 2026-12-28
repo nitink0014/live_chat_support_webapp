@@ -3,6 +3,7 @@ import express from 'express';
 
 import {
     createOrGetConversation,
+    startVisitorConversation,
     getPropertyConversations,
     assignConversation,
     unassignConversation,
@@ -22,14 +23,22 @@ import propertyAccess from '../middleware/propertyAccessMiddleware.js';
 const router = express.Router();
 
 // Visitor routes
+
+// Combined visitor tracking + identification + conversation startup
+router.post('/start', startVisitorConversation);
+
+// Existing visitor routes (kept for backward compatibility)
 router.post('/', createOrGetConversation);
+
 router.post('/messages', sendVisitorMessage);
+
 router.get(
     '/visitor/:conversationId/messages',
     getVisitorConversationMessages
 );
 
 // Agent routes
+
 router.get(
     '/',
     protect,
